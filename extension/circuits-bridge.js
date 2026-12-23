@@ -382,7 +382,7 @@
       const cur = callOrVal(bb, 'pos') || callOrVal(bb, 'position') || { x: 0, y: 0 };
       const nx = typeof x === 'number' ? x : (typeof cur?.x === 'number' ? cur.x : 0);
       const ny = typeof y === 'number' ? y : (typeof cur?.y === 'number' ? cur.y : 0);
-      const next = (cur && typeof cur === 'object' && typeof cur.constructor === 'function' && cur.constructor !== Object)
+      const next = (cur && typeof cur === 'object' && typeof cur.constructor === 'function' && cur.constructor.name && cur.constructor.name !== 'Object')
         ? new cur.constructor(nx, ny)
         : { x: nx, y: ny };
       if (typeof bb.pos === 'function') {
