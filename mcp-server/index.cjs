@@ -2,7 +2,7 @@
 'use strict';
 
 const readline = require('node:readline');
-const { ExtensionBridge } = require('./ws-bridge.cjs');
+const { SharedBridge } = require('./shared.cjs');
 const { TOOLS, callTool } = require('./tools.cjs');
 
 const SERVER_INFO = {
@@ -53,7 +53,7 @@ function createDispatcher(bridge) {
         const name = params?.name;
         const args = params?.arguments || {};
         try {
-          const data = await callTool(bridge, name, args);
+          const data = bridge.invoke ? await bridge.invoke(name, args) : await callTool(bridge, name, args);
           writeResult(id, {
             content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
           });
@@ -75,11 +75,12 @@ function createDispatcher(bridge) {
 async function main() {
   const port = Number(process.env.TINKERCAD_MCP_PORT || 47321);
   const host = process.env.TINKERCAD_MCP_HOST || '127.0.0.1';
-  const bridge = new ExtensionBridge({ host, port });
+  const bridge = new SharedBridge({ host, port });
 
   try {
     await bridge.start();
-    process.stderr.write(`[tinkercad-circuits-mcp] WebSocket bridge listening on ws://${host}:${port}/ws\n`);
+    if (bridge.remote) process.stderr.write("Connected to shared Tinkercad bridge\n");
+    else process.stderr.write(`[tinkercad-circuits-mcp] WebSocket bridge listening on ws://${host}:${port}/ws\n`);
   } catch (err) {
     process.stderr.write(`[tinkercad-circuits-mcp] Failed to start bridge on ${host}:${port}: ${err.message}\n`);
     process.exit(1);
