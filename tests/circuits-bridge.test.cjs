@@ -155,8 +155,8 @@ function createMockCircuitEnv() {
     circuit,
     deviceLib: {
       getPackagedDeviceDescription(id) {
-        if (id === '16511') return { device: { id: '16511', name: 'Resistor', base: 'R' } };
-        if (id === '17916') return { device: { id: '17916', name: 'LED', base: 'LED' } };
+        if (id === 16511) return { device: { id: '16511', name: 'Resistor', base: 'R' } };
+        if (id === 17916) return { device: { id: '17916', name: 'LED', base: 'LED' } };
         return null;
       },
     },
@@ -207,7 +207,7 @@ function createMockCircuitEnv() {
     return posted[0];
   }
 
-  return { send, circuit, editor, eventsLog, simButton };
+  return { send, circuit, root, editor, eventsLog, simButton };
 }
 
 test('bridge status, summary, device details, and catalog search', () => {
@@ -366,4 +366,18 @@ test('real editor IDs, duplicate names, property setter and circuit serializatio
   circuit.getJSON = () => { throw new Error('Circular reference'); };
   circuit.jsonify = () => ({devices: {'version-id': {name: '1'}}});
   assert.deepEqual(JSON.parse(send('export_json').result.json), circuit.jsonify());
+});
+
+test('MCP edits are recorded, published once, and cancelled on failure', () => {
+  const {send, root} = createMockCircuitEnv();
+  const log = [];
+  root.rec = () => log.push('start');
+  root.stopRec = () => log.push('publish');
+  root.cancelRec = () => log.push('cancel');
+  send('status');
+  assert.equal(send('add_component', {deviceId:'16511'}).ok, true);
+  assert.equal(send('remove_component', {device:'missing'}).ok, false);
+  root.recordDepth = 1;
+  assert.equal(send('remove_component', {device:'R1'}).ok, false);
+  assert.deepEqual(log, ['start', 'publish', 'start', 'cancel']);
 });

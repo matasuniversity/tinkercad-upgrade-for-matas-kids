@@ -462,11 +462,24 @@
 
     list_catalog({ query = '', limit = 40 } = {}) {
       const root = getRoot();
+      const palette = typeof document !== 'undefined'
+        ? document.querySelectorAll?.('.editor__component_picker__groups__item[data-did]') : null;
+      if (palette?.length) {
+        const items = [];
+        const seen = new Set();
+        for (const el of palette) {
+          const id = el.dataset.did;
+          const name = el.querySelector('[class$="__grid__title"]')?.textContent?.trim();
+          const slug = el.querySelector('img')?.src?.split('/').pop()?.split('.')[0] || '';
+          if (!id || !name || seen.has(id) || ![id, name, slug].join(' ').toLowerCase().includes(String(query).trim().toLowerCase())) continue;
+          items.push({id, name});
+          seen.add(id);
+          if (items.length >= Math.min(200, Math.max(1, Number(limit) || 40))) break;
+        }
+        if (items.length) return {source: 'palette', count: items.length, items};
+      }
       const deviceLib = root?.deviceLib;
       const cache = deviceLib?.deviceCache || deviceLib?.deviceCash;
-      if (cache && state.loadedLib !== deviceLib && typeof deviceLib?.bulkLoadBreadboardDevices === 'function') {
-        try { deviceLib.bulkLoadBreadboardDevices(); state.loadedLib = deviceLib; } catch { /* ignore */ }
-      }
       const localized = typeof window !== 'undefined' ? window.Circuits?.localText?._components : null;
       const q = String(query || '').trim().toLowerCase();
       const max = Math.min(Math.max(Number(limit) || 40, 1), 200);
@@ -513,7 +526,7 @@
       if (typeof circuit.addDevice !== 'function') {
         throw new Error('CircuitData.addDevice is not available');
       }
-      const desc = root?.deviceLib?.getPackagedDeviceDescription?.(deviceId);
+      const desc = root?.deviceLib?.getPackagedDeviceDescription?.(/^\d+$/.test(deviceId) ? Number(deviceId) : deviceId);
       if (!desc) {
         throw new Error(`Device definition not found in deviceLib for id: ${deviceId}`);
       }
@@ -635,6 +648,25 @@
     },
   };
 
+  const edits = new Set(['add_component', 'update_component', 'remove_component', 'add_wire', 'remove_wire']);
+
+  function execute(command, handler, params) {
+    const root = getRoot();
+    if (!edits.has(command) || !root?.rec || !root.stopRec || !root.cancelRec) return handler(params);
+    if (root.recordDepth) throw new Error('Finish the current edit before running an MCP command.');
+    // Tinkercad publishes the recorded changes to the shared project only on stopRec.
+    root.rec();
+    let result;
+    try {
+      result = handler(params);
+    } catch (error) {
+      root.cancelRec();
+      throw error;
+    }
+    root.stopRec();
+    return result;
+  }
+
   function handleMessage(event) {
     if (typeof window === 'undefined' || event.source !== window) return;
     const msg = event.data;
@@ -652,7 +684,7 @@
     }
 
     try {
-      const result = handler(msg.params || {});
+      const result = execute(msg.command, handler, msg.params || {});
       window.postMessage({
         source: RES_SOURCE,
         id: msg.id,
