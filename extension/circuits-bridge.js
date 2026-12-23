@@ -455,7 +455,7 @@
 
     list_catalog({ query = '', limit = 40 } = {}) {
       const root = getRoot();
-      const cache = root?.deviceLib?.deviceCash;
+      const cache = root?.deviceLib?.deviceCache || root?.deviceLib?.deviceCash;
       const localized = typeof window !== 'undefined' ? window.Circuits?.localText?._components : null;
       const q = String(query || '').trim().toLowerCase();
       const max = Math.min(Math.max(Number(limit) || 40, 1), 200);
