@@ -113,6 +113,10 @@ class ExtensionBridge {
       this.clientMeta = { client: msg.client, version: msg.version, connectedAt: new Date().toISOString() };
       return;
     }
+    if (msg.type === 'ping') {
+      this.sendRaw(0x1, JSON.stringify({ type: 'pong' }));
+      return;
+    }
     if (!msg.id) return;
     const entry = this.pending.get(msg.id);
     if (!entry) return;

@@ -307,3 +307,43 @@ test('bridge controls simulation and handles errors cleanly', () => {
   assert.equal(missing.ok, false);
   assert.match(missing.error, /Device not found/);
 });
+
+test('bridge captures Circuits app even when localize.js already watches window.Circuits', () => {
+  const listeners = [];
+  const posted = [];
+  class XMLHttpRequest { readyState = 4; status = 200; }
+  const context = vm.createContext({
+    XMLHttpRequest,
+    URL,
+    Response,
+    Headers,
+    location: { href: 'https://www.tinkercad.com/things/combo/editel' },
+    document: { title: 'Combo', querySelector: () => null },
+    addEventListener(type, fn) { if (type === 'message') listeners.push(fn); },
+    postMessage(data) { posted.push(data); },
+    setTimeout,
+    clearTimeout,
+  });
+  context.window = context;
+
+  // Load in exact manifest order: uk.js, localize.js, circuits-bridge.js
+  for (const file of ['uk.js', 'localize.js', 'circuits-bridge.js']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context);
+  }
+
+  const fakeCircuit = { devices: [], wires: [] };
+  context.Circuits = {};
+  context.Circuits.localText = function (k) { return this.localText[k] || k; };
+  context.Circuits.localText.Code = 'Code';
+  context.Circuits.DesignRoot = function () { this.circuit = fakeCircuit; };
+  context.Circuits.CircuitEditorApp = function () { this.root = new context.Circuits.DesignRoot(); };
+  new context.Circuits.CircuitEditorApp();
+
+  // Both localization AND bridge capture must work!
+  assert.equal(context.Circuits.localText('Code'), 'Код');
+  const vmWindow = vm.runInContext('window', context);
+  listeners[0]({ source: vmWindow, data: { source: 'matas-circuits-mcp-relay', id: 'combo-1', command: 'status', params: {} } });
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].ok, true);
+  assert.equal(posted[0].result.ready, true);
+});

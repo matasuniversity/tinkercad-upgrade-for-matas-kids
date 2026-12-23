@@ -4,6 +4,7 @@
   const WS_URL = 'ws://127.0.0.1:47321/ws';
   const RECONNECT_MIN_MS = 1500;
   const RECONNECT_MAX_MS = 15000;
+  const KEEPALIVE_MS = 20000;
   const TINKERCAD_PATTERNS = [
     'https://www.tinkercad.com/*',
     'https://editor.tinkercad.com/*',
@@ -13,6 +14,23 @@
   let socket = null;
   let reconnectDelay = RECONNECT_MIN_MS;
   let reconnectTimer = null;
+  let keepaliveTimer = null;
+
+  function stopKeepalive() {
+    if (keepaliveTimer) {
+      clearInterval(keepaliveTimer);
+      keepaliveTimer = null;
+    }
+  }
+
+  function startKeepalive() {
+    stopKeepalive();
+    keepaliveTimer = setInterval(() => {
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        sendJson({ type: 'ping' });
+      }
+    }, KEEPALIVE_MS);
+  }
 
   async function findTargetTab(preferredTabId) {
     if (typeof preferredTabId === 'number') {
@@ -85,6 +103,7 @@
     socket.addEventListener('open', () => {
       reconnectDelay = RECONNECT_MIN_MS;
       sendJson({ type: 'hello', client: 'tinkercad-upgrade-extension', version: '0.3.0' });
+      startKeepalive();
     });
 
     socket.addEventListener('message', async (event) => {
@@ -104,6 +123,7 @@
     });
 
     socket.addEventListener('close', () => {
+      stopKeepalive();
       socket = null;
       scheduleReconnect();
     });
