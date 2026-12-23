@@ -16,7 +16,7 @@ test('ExtensionBridge WebSocket roundtrip and /health endpoint', async () => {
     assert.equal(h1.extensionConnected, false);
 
     // Connect using Node.js 22+ built-in WebSocket client.
-    const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws`);
+    const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws`, { headers: { Origin: 'chrome-extension://' + 'a'.repeat(32) } });
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true });
       ws.addEventListener('error', reject, { once: true });

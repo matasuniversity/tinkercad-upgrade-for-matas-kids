@@ -347,3 +347,23 @@ test('bridge captures Circuits app even when localize.js already watches window.
   assert.equal(posted[0].ok, true);
   assert.equal(posted[0].result.ready, true);
 });
+
+test('real editor IDs, duplicate names, property setter and circuit serialization', () => {
+  const {send, circuit} = createMockCircuitEnv();
+  const [led, resistor] = circuit.devices.toArray();
+  led.setName('1');
+  resistor.setName('1');
+  resistor.versions_id = 'version-id';
+  assert.match(send('remove_component', {device: '1'}).error, /Ambiguous/);
+  assert.equal(send('get_summary').result.devices[1].id, 'version-id');
+  const calls = [];
+  resistor.setProperty = function (name, show, value, prefix) {
+    calls.push([name, show, value, prefix]);
+  };
+  const updated = send('update_component', {device: 'version-id', properties: {resistance: 330}});
+  assert.equal(updated.ok, true);
+  assert.deepEqual(calls, [['resistance', null, 330, undefined]]);
+  circuit.getJSON = () => { throw new Error('Circular reference'); };
+  circuit.jsonify = () => ({devices: {'version-id': {name: '1'}}});
+  assert.deepEqual(JSON.parse(send('export_json').result.json), circuit.jsonify());
+});

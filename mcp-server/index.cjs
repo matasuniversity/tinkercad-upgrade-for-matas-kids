@@ -7,7 +7,7 @@ const { TOOLS, callTool } = require('./tools.cjs');
 
 const SERVER_INFO = {
   name: 'tinkercad-circuits-mcp',
-  version: '0.3.0',
+  version: require('../package.json').version,
 };
 const DEFAULT_PROTOCOL = '2024-11-05';
 

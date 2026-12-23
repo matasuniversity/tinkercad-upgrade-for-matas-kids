@@ -144,3 +144,36 @@ test('editor commands preserve shortcut elements and key combinations', () => {
     if (key.includes('<shortcut>')) assert.deepEqual(shortcuts(value), shortcuts(key), key);
   }
 });
+
+test('3D literal labels work for initial and dynamically mounted tooltips', async () => {
+  const p = page();
+  let notify;
+  function control(selector, value, aria) {
+    const text = {data:value};
+    return {
+      text, aria, nodeType:1,
+      matches: selectors => selectors.includes(selector),
+      getAttribute() { return this.aria; },
+      setAttribute(name, label) { this.aria = label; }
+    };
+  }
+  const sketch = control('#sidebar-item-sketch1', '', 'Extrude sketch');
+  const spin = control('#sidebar-item-sketchRevolve1', '', 'Revolve sketch');
+  p.NodeFilter = {SHOW_TEXT:4};
+  p.MutationObserver = class {
+    constructor(callback) { notify = callback; }
+    observe() {}
+  };
+  p.document = {
+    querySelectorAll: selector => [sketch,spin].filter(el => el.matches(selector)),
+    createTreeWalker: el => { const nodes = [el.text]; return {nextNode: () => nodes.pop()}; }
+  };
+  await p.fetch('https://editor.tinkercad.com/js/locales/en/editor.json','{}');
+  assert.equal(sketch.aria, 'Витягнути ескіз');
+  assert.equal(spin.aria, 'Обернути ескіз');
+  const tip = control('.base-tooltip-theme .base-message-container', ' Scribble ');
+  const title = control('.design-title', 'Scribble');
+  notify([{target:{},addedNodes:[tip,title]}]);
+  assert.equal(tip.text.data, ' Малюнок від руки ');
+  assert.equal(title.text.data, 'Scribble');
+});

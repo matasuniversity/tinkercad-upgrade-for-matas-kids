@@ -29,7 +29,8 @@
     const selector = [
       '.selection-panel-header > div', '.selection-panel-option > div',
       '.workspace-switcher__chevron', '.video-player-button',
-      '#sidebar-item-scribble1', '.expandable-tooltip-container',
+      '#sidebar-item-scribble1', '#sidebar-item-sketch1', '#sidebar-item-sketchRevolve1',
+      '.base-tooltip-theme .base-message-container', '.expandable-tooltip-container',
       '.expandable-tooltip-header-title', '.expandable-tooltip-extra',
       '.inspector-header-title'
     ].join(',');

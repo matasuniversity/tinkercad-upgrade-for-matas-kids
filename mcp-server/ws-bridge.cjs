@@ -166,7 +166,7 @@ class ExtensionBridge {
       });
 
       server.on('upgrade', (req, socket) => {
-        if (req.url !== '/ws') {
+        if (req.url !== '/ws' || !/^chrome-extension:\/\/[a-p]{32}$/.test(req.headers.origin || '')) {
           socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
           socket.destroy();
           return;

@@ -153,6 +153,20 @@
     return typeof v === 'function' ? v.call(obj) : v;
   }
 
+  const localIds = new WeakMap();
+  let nextId = 0;
+  function objectId(obj) {
+    const native = obj.versions_id ?? callOrVal(obj, 'id');
+    if (native != null) return String(native);
+    if (!localIds.has(obj)) localIds.set(obj, 'local-' + (++nextId));
+    return localIds.get(obj);
+  }
+
+  function terminalName(t) {
+    return callOrVal(t, 'name') || t.getBreadboardDescription?.()?.name
+      || t.getSchematicName?.() || callOrVal(t, 'bbid') || callOrVal(t, 'spid');
+  }
+
   function getRoot() {
     return state.app?.root || state.root || null;
   }
@@ -165,18 +179,18 @@
   function getSimulationState() {
     const editor = state.app?.circuitEditor || state.editor;
     if (editor && typeof editor.running === 'boolean') return editor.running;
-    if (typeof state.simRunning === 'boolean') return state.simRunning;
+
     if (typeof document !== 'undefined') {
       const stopIcon = document.querySelector('#SIMULATION_ID .js-simulation-stop, .js-toggleSimulation .js-simulation-stop');
-      if (stopIcon && stopIcon.classList && !stopIcon.classList.contains('hidden')) return true;
+      if (stopIcon?.getClientRects?.().length) return true;
       const playIcon = document.querySelector('#SIMULATION_ID .js-simulation-play, .js-toggleSimulation .js-simulation-play');
-      if (playIcon && playIcon.classList && !playIcon.classList.contains('hidden')) return false;
+      if (playIcon?.getClientRects?.().length) return false;
       const textEl = document.querySelector('#SIMULATION_ID .js-simulation-text, .js-toggleSimulation .js-simulation-text');
       const txt = (textEl?.textContent || '').trim().toLowerCase();
       if (txt.includes('stop') || txt.includes('зупинити') || txt.includes('остановить')) return true;
       if (txt.includes('start') || txt.includes('почати') || txt.includes('начать')) return false;
     }
-    return null;
+    return state.simRunning;
   }
 
   function readProperties(device) {
@@ -191,6 +205,7 @@
         name: val.name,
         value: val.value ?? val.val,
         unit: val.unit,
+        prefix: val.prefix,
       } : val;
     };
     if (typeof props.forEach === 'function') {
@@ -240,10 +255,7 @@
     const terms = mapValuesToArray(device?.terminals || sub?.terminals);
     return terms.map((t) => ({
       id: callOrVal(t, 'id') ?? callOrVal(t, 'bbid') ?? callOrVal(t, 'spid'),
-      name: (typeof device.getTerminalName === 'function' ? device.getTerminalName(t) : null)
-        || callOrVal(t, 'name')
-        || callOrVal(t, 'bbid')
-        || callOrVal(t, 'spid'),
+      name: terminalName(t),
       spid: callOrVal(t, 'spid'),
       sdid: callOrVal(t, 'sdid'),
       bbid: callOrVal(t, 'bbid'),
@@ -268,9 +280,9 @@
     const desc = (typeof device.getDescription === 'function' ? device.getDescription() : device.description) || {};
     const devDesc = desc.device || desc;
     const base = {
-      id: callOrVal(device, 'id'),
+      id: objectId(device),
       name: callOrVal(device, 'name') || (typeof device.getBaseName === 'function' ? device.getBaseName() : undefined),
-      typeId: devDesc.id ?? desc.id ?? null,
+      typeId: desc.id ?? devDesc.id ?? null,
       typeName: devDesc.name ?? desc.name ?? null,
       position: getDevicePosition(device),
       properties: readProperties(device),
@@ -296,15 +308,12 @@
       const sub = getSubdevice(dev);
       for (const t of mapValuesToArray(dev?.terminals || sub?.terminals)) {
         if (t === terminal || (termId && callOrVal(t, 'id') === termId)) {
-          const tName = (typeof dev.getTerminalName === 'function' ? dev.getTerminalName(t) : null)
-            || callOrVal(t, 'name')
-            || callOrVal(t, 'bbid')
-            || callOrVal(t, 'spid');
+          const tName = terminalName(t);
           return {
-            deviceId: callOrVal(dev, 'id'),
+            deviceId: objectId(dev),
             deviceName: callOrVal(dev, 'name'),
             terminal: tName,
-            terminalId: termId,
+            terminalId: termId ?? callOrVal(t, 'bbid') ?? callOrVal(t, 'spid'),
           };
         }
       }
@@ -321,7 +330,7 @@
     const begin = typeof wire.begin === 'function' ? wire.begin() : wire.begin;
     const end = typeof wire.end === 'function' ? wire.end() : wire.end;
     return {
-      id: callOrVal(wire, 'id'),
+      id: objectId(wire),
       color: callOrVal(wire, 'color') || null,
       insert: callOrVal(wire, 'insert') ?? null,
       from: findTerminalOwner(circuit, begin),
@@ -331,21 +340,12 @@
 
   function findDevice(circuit, ref) {
     if (!circuit || !ref) return null;
-    if (typeof circuit.getDeviceById === 'function') {
-      const byId = circuit.getDeviceById(ref);
-      if (byId) return byId;
-    }
-    if (typeof circuit.findElementByName === 'function') {
-      const byName = circuit.findElementByName(ref);
-      if (byName) return byName;
-    }
-    const target = String(ref).toLowerCase();
-    for (const dev of toArray(circuit.devices)) {
-      const id = String(callOrVal(dev, 'id') ?? '');
-      const name = String(callOrVal(dev, 'name') ?? '');
-      if (id === String(ref) || name.toLowerCase() === target) return dev;
-    }
-    return null;
+    const devices = toArray(circuit.devices);
+    const exact = devices.find(d => objectId(d) === String(ref));
+    if (exact) return exact;
+    const matches = devices.filter(d => String(callOrVal(d, 'name')).toLowerCase() === String(ref).toLowerCase());
+    if (matches.length > 1) throw new Error('Ambiguous device name. Use the ID from get_summary.');
+    return matches[0] || null;
   }
 
   function findTerminal(device, terminalRef) {
@@ -354,7 +354,7 @@
     const terms = mapValuesToArray(device?.terminals || sub?.terminals);
     const target = String(terminalRef).toLowerCase();
     for (const t of terms) {
-      const name = String((typeof device.getTerminalName === 'function' ? device.getTerminalName(t) : '') || callOrVal(t, 'name') || '');
+      const name = String(terminalName(t) || '');
       const id = String(callOrVal(t, 'id') ?? '');
       const spid = String(callOrVal(t, 'spid') ?? '');
       const bbid = String(callOrVal(t, 'bbid') ?? '');
@@ -407,7 +407,14 @@
     if (!props || typeof props !== 'object') return;
     for (const [key, value] of Object.entries(props)) {
       if (typeof device.setProperty === 'function') {
-        device.setProperty(key, value);
+        if (device.setProperty.length >= 3) {
+          const props = readProperties(device);
+          const prop = props[key] || Object.values(props).find(p => p?.name === key);
+          if (!prop?.name) throw new Error('Unknown device property: ' + key);
+          device.setProperty(prop.name, null, value, prop.prefix);
+        } else {
+          device.setProperty(key, value);
+        }
       } else if (device.properties && typeof device.properties.put === 'function') {
         device.properties.put(key, { id: key, name: key, value });
       }
@@ -457,21 +464,21 @@
       const root = getRoot();
       const deviceLib = root?.deviceLib;
       const cache = deviceLib?.deviceCache || deviceLib?.deviceCash;
-      if (cache && Object.keys(cache).length === 0 && typeof deviceLib?.bulkLoadBreadboardDevices === 'function') {
-        try { deviceLib.bulkLoadBreadboardDevices(); } catch { /* ignore */ }
+      if (cache && state.loadedLib !== deviceLib && typeof deviceLib?.bulkLoadBreadboardDevices === 'function') {
+        try { deviceLib.bulkLoadBreadboardDevices(); state.loadedLib = deviceLib; } catch { /* ignore */ }
       }
       const localized = typeof window !== 'undefined' ? window.Circuits?.localText?._components : null;
       const q = String(query || '').trim().toLowerCase();
       const max = Math.min(Math.max(Number(limit) || 40, 1), 200);
       const items = [];
-      if (cache && typeof cache === 'object') {
+      if (cache && Object.keys(cache).length) {
         for (const [id, entry] of Object.entries(cache)) {
           const dev = entry?.device || entry;
           if (!dev || typeof dev !== 'object') continue;
           const name = String(dev.name || '');
           const base = String(dev.base || '');
           const desc = String(dev.description || '');
-          const locName = localized && localized[id]?.name ? String(localized[id].name) : '';
+          const locName = localized?.[entry.device_id ?? dev.id]?.name || localized?.[id]?.name || '';
           const haystack = `${id} ${name} ${base} ${desc} ${locName}`.toLowerCase();
           if (q && !haystack.includes(q)) continue;
           items.push({
@@ -510,8 +517,14 @@
       if (!desc) {
         throw new Error(`Device definition not found in deviceLib for id: ${deviceId}`);
       }
-      const created = circuit.addDevice(desc, properties);
+      const created = circuit.addDevice(desc);
       if (!created) throw new Error(`Failed to add component: ${deviceId}`);
+      try {
+        if (properties) applyProperties(created, properties);
+      } catch (error) {
+        circuit.removeDevice(created);
+        throw error;
+      }
       if (name && typeof created.setName === 'function') created.setName(String(name));
       setDevicePosition(created, x, y, rotation);
       return serializeDevice(created, true);
@@ -534,7 +547,7 @@
       const circuit = requireCircuit();
       const found = findDevice(circuit, device);
       if (!found) throw new Error(`Device not found: ${device}`);
-      const id = callOrVal(found, 'id');
+      const id = objectId(found);
       const name = callOrVal(found, 'name');
       if (typeof circuit.removeDevice === 'function') circuit.removeDevice(found);
       else if (typeof found.remove === 'function') found.remove();
@@ -567,11 +580,12 @@
     remove_wire({ wireId }) {
       const circuit = requireCircuit();
       const wires = toArray(circuit.wires);
-      const wire = wires.find((w) => String(callOrVal(w, 'id')) === String(wireId));
+      const wire = wires.find((w) => String(objectId(w)) === String(wireId));
       if (!wire) throw new Error(`Wire not found: ${wireId}`);
+      const id = objectId(wire);
       if (typeof wire.remove === 'function') wire.remove();
       if (circuit.wires && typeof circuit.wires.remove === 'function') circuit.wires.remove(wire);
-      return { removed: true, id: callOrVal(wire, 'id') };
+      return { removed: true, id };
     },
 
     simulation({ action = 'status' } = {}) {
@@ -613,6 +627,7 @@
 
     export_json() {
       const circuit = requireCircuit();
+      if (typeof circuit.jsonify === 'function') return { json: JSON.stringify(circuit.jsonify()) };
       if (typeof circuit.getJSON === 'function') {
         return { json: circuit.getJSON() };
       }

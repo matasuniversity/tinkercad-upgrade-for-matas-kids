@@ -150,7 +150,7 @@ const TOOLS = [
   },
   {
     name: 'circuits_export_json',
-    description: 'Export the raw CircuitData JSON from the open Tinkercad Circuits editor.',
+    description: 'Export the serialized circuit JSON from the open Tinkercad Circuits editor.',
     inputSchema: {
       type: 'object',
       properties: {

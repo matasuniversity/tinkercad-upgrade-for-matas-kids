@@ -32,46 +32,33 @@
     }, KEEPALIVE_MS);
   }
 
-  async function findTargetTab(preferredTabId) {
-    if (typeof preferredTabId === 'number') {
-      try {
-        return await chrome.tabs.get(preferredTabId);
-      } catch {
-        // fallback to search
-      }
-    }
-    const tabs = await chrome.tabs.query({ url: TINKERCAD_PATTERNS });
-    if (!tabs.length) return null;
-    const activeCircuit = tabs.find((t) => t.active && /\/(things|embed)\//.test(t.url || ''));
-    if (activeCircuit) return activeCircuit;
-    const anyActive = tabs.find((t) => t.active);
-    if (anyActive) return anyActive;
-    const anyCircuit = tabs.find((t) => /\/(things|embed)\//.test(t.url || ''));
-    return anyCircuit || tabs[0];
-  }
-
   async function forwardCommand(command, params = {}) {
-    const tab = await findTargetTab(params.tabId);
-    if (!tab?.id) {
-      throw new Error('No open Tinkercad tab found in Chrome.');
+    const tabs = await chrome.tabs.query({ url: TINKERCAD_PATTERNS });
+    const candidates = tabs.filter(tab => params.tabId == null || tab.id === params.tabId)
+      .sort((a, b) => Number(b.active) - Number(a.active));
+    const ready = [];
+    for (const tab of candidates) {
+      const frames = await chrome.webNavigation.getAllFrames({tabId: tab.id}).catch(() => []);
+      for (const frame of frames || []) {
+        if (!TINKERCAD_PATTERNS.some(p => frame.url.startsWith(p.slice(0, -1)))) continue;
+        const send = (command, params) => chrome.tabs.sendMessage(tab.id, {
+          type: 'matas-circuits-mcp', command, params,
+        }, {documentId: frame.documentId});
+        const status = await send('status', {}).catch(() => null);
+        if (status?.ok && status.result?.ready) ready.push({tab, send, status});
+      }
+      if (tab.active && ready.length) break;
     }
-    const response = await chrome.tabs.sendMessage(tab.id, {
-      type: 'matas-circuits-mcp',
-      command,
-      params,
-    });
-    if (!response) {
-      throw new Error('No response from Tinkercad tab. Reload the tab after installing the extension.');
+    if (!ready.length) {
+      if (command === 'status') return {extensionConnected: true, data: {ready: false},
+        message: 'Open a Circuits editor and reload its tab after installing the extension.'};
+      throw new Error('No ready Circuits editor. Reload the Circuits tab and retry.');
     }
-    if (!response.ok) {
-      throw new Error(response.error || 'Bridge command failed');
-    }
-    return {
-      tabId: tab.id,
-      tabUrl: tab.url,
-      tabTitle: tab.title,
-      data: response.result,
-    };
+    if (ready.length > 1) throw new Error('Multiple Circuits editors available. Select a single editor using tabId.');
+    const {tab, send, status} = ready[0];
+    const response = command === 'status' ? status : await send(command, params);
+    if (!response?.ok) throw new Error(response?.error || 'Bridge command failed');
+    return {extensionConnected: true, tabId: tab.id, tabUrl: tab.url, tabTitle: tab.title, data: response.result};
   }
 
   function scheduleReconnect() {
@@ -102,7 +89,7 @@
 
     socket.addEventListener('open', () => {
       reconnectDelay = RECONNECT_MIN_MS;
-      sendJson({ type: 'hello', client: 'tinkercad-upgrade-extension', version: '0.3.0' });
+      sendJson({ type: 'hello', client: 'tinkercad-upgrade-extension', version: chrome.runtime.getManifest().version });
       startKeepalive();
     });
 
@@ -145,5 +132,9 @@
     }
   });
 
+  chrome.alarms.onAlarm.addListener(({name}) => {
+    if (name === 'bridge') connect();
+  });
+  chrome.alarms.create('bridge', { periodInMinutes: 1 });
   connect();
 })();
