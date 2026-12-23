@@ -22,7 +22,7 @@
 | Завдання | Стан |
 | --- | --- |
 | [#1 Український інтерфейс](https://github.com/matasuniversity/tinkercad-upgrade-for-matas-kids/issues/1) | У роботі. Перекладено навігацію, головну сторінку, вхід, панель проєктів, галерею та частину редакторів. |
-| [#2 MCP для Circuits](https://github.com/matasuniversity/tinkercad-upgrade-for-matas-kids/issues/2) | Заплановано. Робота зі схемами, компонентами, з’єднаннями та симуляцією через MCP-сервер. |
+| [#2 MCP для Circuits](https://github.com/matasuniversity/tinkercad-upgrade-for-matas-kids/issues/2) | Реалізовано в гілці (0.3.0). Читання й редагування компонентів і з’єднань, керування симуляцією через локальний MCP-сервер. Очікує перевірки на тестовій схемі з дозволу користувача. |
 | [#3 MCP для 3D Design](https://github.com/matasuniversity/tinkercad-upgrade-for-matas-kids/issues/3) | Заплановано. Читання та редагування сцени, фігур і груп через MCP-сервер. |
 
 Поточна версія не запускає MCP-сервер. Залишилися неперекладені підказки, навчальні матеріали, налаштування, розгорнуті описи деталей, частина назв фігур, повідомлення про помилки та текст поза словниками. Повну роботу редакторів після входу ще потрібно перевірити.
@@ -36,6 +36,41 @@
 - **Circuits** — 452 написи в `Circuits.localText`, 190 назв компонентів, категорій і заготовок, 101 підпис для властивостей і контактів, 40 коротких описів та 35 повідомлень Blockly.
 
 Для сайту й 3D скрипт обробляє відповіді Fetch та XMLHttpRequest за адресами словників. Для Circuits використовує вбудовану функцію локалізації. Розширення не сканує текст сторінки, не надсилає дані в сервіси перекладу й не змінює мовні налаштування облікового запису. Зміни внутрішніх API Tinkercad можуть потребувати оновлення розширення.
+
+## MCP-сервер для Tinkercad Circuits (0.3.0)
+
+Сервер [mcp-server/index.cjs](mcp-server/index.cjs) працює без зовнішніх залежностей у Node.js 22+ за протоколом MCP (stdio JSON-RPC 2.0) і піднімає локальний WebSocket-міст лише на `ws://127.0.0.1:47321/ws` (а також `GET http://127.0.0.1:47321/health`).
+
+Розширення підключається через:
+- [extension/circuits-bridge.js](extension/circuits-bridge.js) (`MAIN` world) — перехоплює екземпляр `Circuits.CircuitEditorApp` / `DesignRoot` / `CircuitEditor` та виконує валідовані команди над `CircuitData` і симулятором;
+- [extension/bridge-relay.js](extension/bridge-relay.js) (`ISOLATED` world) — безпечно передає повідомлення між сторінкою та `chrome.runtime`;
+- [extension/background.js](extension/background.js) (service worker) — тримає WebSocket-з’єднання з локальним MCP-сервером і маршрутизує команди на активну вкладку Tinkercad.
+
+### Підключення до MCP-клієнта
+
+```json
+{
+  "mcpServers": {
+    "tinkercad-circuits": {
+      "command": "node",
+      "args": ["C:/Users/yevge/Documents/MATAS University workspace/projects/tinkercad_mcp_develop/mcp-server/index.cjs"]
+    }
+  }
+}
+```
+
+Змінні середовища (необов’язкові): `TINKERCAD_MCP_HOST` (типово `127.0.0.1`), `TINKERCAD_MCP_PORT` (типово `47321`).
+
+### Доступні інструменти
+
+- `circuits_status` — стан з’єднання, відкритої вкладки та симуляції.
+- `circuits_get_summary` — список усіх компонентів і з’єднань.
+- `circuits_get_device` — деталі компонента (контакти, властивості, код).
+- `circuits_list_catalog` — пошук компонентів у завантаженому словнику `Circuits.localText._components`.
+- `circuits_add_component` / `circuits_update_component` / `circuits_remove_component` — додавання, зміна позиції/обертання/властивостей/коду та видалення компонентів.
+- `circuits_add_wire` / `circuits_remove_wire` — створення та видалення з’єднань між контактами.
+- `circuits_simulation` — `start`, `stop`, `toggle` або `status`.
+- `circuits_export_json` — експорт сирого JSON схеми (`CircuitData.getJSON()`).
 
 ## Перевірка
 
