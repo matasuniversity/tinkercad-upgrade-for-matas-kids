@@ -333,7 +333,7 @@ test('bridge captures Circuits app even when localize.js already watches window.
 
   const fakeCircuit = { devices: [], wires: [] };
   context.Circuits = {};
-  context.Circuits.localText = function (k) { return this[k] || k; };
+  context.Circuits.localText = function (k) { return this.localText[k] || k; };
   context.Circuits.localText.Code = 'Code';
   context.Circuits.DesignRoot = function () { this.circuit = fakeCircuit; };
   context.Circuits.CircuitEditorApp = function () { this.root = new context.Circuits.DesignRoot(); };
