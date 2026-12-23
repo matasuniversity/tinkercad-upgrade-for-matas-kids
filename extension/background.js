@@ -1,0 +1,129 @@
+(() => {
+  'use strict';
+
+  const WS_URL = 'ws://127.0.0.1:47321/ws';
+  const RECONNECT_MIN_MS = 1500;
+  const RECONNECT_MAX_MS = 15000;
+  const TINKERCAD_PATTERNS = [
+    'https://www.tinkercad.com/*',
+    'https://editor.tinkercad.com/*',
+    'https://tinkercad.com/*',
+  ];
+
+  let socket = null;
+  let reconnectDelay = RECONNECT_MIN_MS;
+  let reconnectTimer = null;
+
+  async function findTargetTab(preferredTabId) {
+    if (typeof preferredTabId === 'number') {
+      try {
+        return await chrome.tabs.get(preferredTabId);
+      } catch {
+        // fallback to search
+      }
+    }
+    const tabs = await chrome.tabs.query({ url: TINKERCAD_PATTERNS });
+    if (!tabs.length) return null;
+    const activeCircuit = tabs.find((t) => t.active && /\/(things|embed)\//.test(t.url || ''));
+    if (activeCircuit) return activeCircuit;
+    const anyActive = tabs.find((t) => t.active);
+    if (anyActive) return anyActive;
+    const anyCircuit = tabs.find((t) => /\/(things|embed)\//.test(t.url || ''));
+    return anyCircuit || tabs[0];
+  }
+
+  async function forwardCommand(command, params = {}) {
+    const tab = await findTargetTab(params.tabId);
+    if (!tab?.id) {
+      throw new Error('No open Tinkercad tab found in Chrome.');
+    }
+    const response = await chrome.tabs.sendMessage(tab.id, {
+      type: 'matas-circuits-mcp',
+      command,
+      params,
+    });
+    if (!response) {
+      throw new Error('No response from Tinkercad tab. Reload the tab after installing the extension.');
+    }
+    if (!response.ok) {
+      throw new Error(response.error || 'Bridge command failed');
+    }
+    return {
+      tabId: tab.id,
+      tabUrl: tab.url,
+      tabTitle: tab.title,
+      data: response.result,
+    };
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 1.5, RECONNECT_MAX_MS);
+  }
+
+  function sendJson(payload) {
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(payload));
+    }
+  }
+
+  function connect() {
+    if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    try {
+      socket = new WebSocket(WS_URL);
+    } catch {
+      scheduleReconnect();
+      return;
+    }
+
+    socket.addEventListener('open', () => {
+      reconnectDelay = RECONNECT_MIN_MS;
+      sendJson({ type: 'hello', client: 'tinkercad-upgrade-extension', version: '0.3.0' });
+    });
+
+    socket.addEventListener('message', async (event) => {
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (!msg || !msg.id || !msg.command) return;
+      try {
+        const result = await forwardCommand(msg.command, msg.params || {});
+        sendJson({ id: msg.id, ok: true, result });
+      } catch (err) {
+        sendJson({ id: msg.id, ok: false, error: err?.message || String(err) });
+      }
+    });
+
+    socket.addEventListener('close', () => {
+      socket = null;
+      scheduleReconnect();
+    });
+
+    socket.addEventListener('error', () => {
+      try {
+        socket?.close();
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  chrome.runtime.onStartup.addListener(connect);
+  chrome.runtime.onInstalled.addListener(connect);
+  chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+    if (changeInfo.status === 'complete' && tab?.url && /tinkercad\.com/.test(tab.url)) {
+      connect();
+    }
+  });
+
+  connect();
+})();

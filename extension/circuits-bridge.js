@@ -1,0 +1,573 @@
+(() => {
+  'use strict';
+
+  const REQ_SOURCE = 'matas-circuits-mcp-relay';
+  const RES_SOURCE = 'matas-circuits-mcp-page';
+
+  const state = {
+    app: null,
+    root: null,
+    editor: null,
+    stateMachine: null,
+    simRunning: null,
+  };
+
+  function captureApp(app) {
+    if (!app || typeof app !== 'object') return;
+    state.app = app;
+    if (app.root) state.root = app.root;
+    if (app.circuitEditor) state.editor = app.circuitEditor;
+    if (app.stateMachine) state.stateMachine = app.stateMachine;
+  }
+
+  function wrapAppConstructor(Ctor) {
+    if (typeof Ctor !== 'function' || Ctor.__matasWrapped) return Ctor;
+    const Wrapped = new Proxy(Ctor, {
+      construct(target, args, newTarget) {
+        const instance = Reflect.construct(target, args, newTarget);
+        captureApp(instance);
+        return instance;
+      },
+      apply(target, thisArg, args) {
+        const result = Reflect.apply(target, thisArg, args);
+        captureApp(thisArg);
+        return result;
+      },
+    });
+    Object.defineProperty(Wrapped, '__matasWrapped', { value: true });
+    return Wrapped;
+  }
+
+  function wrapProperty(target, key, onSet) {
+    if (!target || (typeof target !== 'object' && typeof target !== 'function')) return;
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (desc && !desc.configurable) return;
+    if (desc && Object.hasOwn(desc, 'value')) {
+      const wrapped = onSet(desc.value);
+      Object.defineProperty(target, key, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        writable: true,
+        value: wrapped,
+      });
+      return;
+    }
+    if (desc && (desc.get || desc.set)) return;
+    Object.defineProperty(target, key, {
+      configurable: true,
+      enumerable: true,
+      get: () => undefined,
+      set(value) {
+        const wrapped = onSet(value);
+        Object.defineProperty(target, key, {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: wrapped,
+        });
+      },
+    });
+  }
+
+  function hookCircuits(circuits) {
+    if (!circuits || typeof circuits !== 'object') return circuits;
+    wrapProperty(circuits, 'CircuitEditorApp', wrapAppConstructor);
+    wrapProperty(circuits, 'DesignRoot', (Ctor) => {
+      if (typeof Ctor !== 'function' || Ctor.__matasWrapped) return Ctor;
+      const Wrapped = new Proxy(Ctor, {
+        construct(target, args, newTarget) {
+          const instance = Reflect.construct(target, args, newTarget);
+          state.root = instance;
+          return instance;
+        },
+      });
+      Object.defineProperty(Wrapped, '__matasWrapped', { value: true });
+      return Wrapped;
+    });
+    wrapProperty(circuits, 'CircuitEditor', (Ctor) => {
+      if (typeof Ctor !== 'function' || Ctor.__matasWrapped) return Ctor;
+      const Wrapped = new Proxy(Ctor, {
+        construct(target, args, newTarget) {
+          const instance = Reflect.construct(target, args, newTarget);
+          state.editor = instance;
+          if (args[2] && !state.root) state.root = args[2];
+          if (args[3] && !state.stateMachine) state.stateMachine = args[3];
+          if (args[4] && !state.app) state.app = args[4];
+          return instance;
+        },
+      });
+      Object.defineProperty(Wrapped, '__matasWrapped', { value: true });
+      return Wrapped;
+    });
+    return circuits;
+  }
+
+  if (typeof window !== 'undefined') {
+    wrapProperty(window, 'Circuits', hookCircuits);
+  }
+
+  // ---- Collection helpers for Tinkercad HashSet/HashMap/Array ----
+
+  function toArray(collection) {
+    if (!collection) return [];
+    if (Array.isArray(collection)) return collection;
+    if (typeof collection.toArray === 'function') return collection.toArray();
+    const out = [];
+    if (typeof collection.forEach === 'function') {
+      collection.forEach((item) => out.push(item));
+      return out;
+    }
+    if (typeof collection[Symbol.iterator] === 'function') {
+      return Array.from(collection);
+    }
+    return out;
+  }
+
+  function callOrVal(obj, key) {
+    if (!obj) return undefined;
+    const v = obj[key];
+    return typeof v === 'function' ? v.call(obj) : v;
+  }
+
+  function getRoot() {
+    return state.app?.root || state.root || null;
+  }
+
+  function getCircuit() {
+    const root = getRoot();
+    return root?.circuit || null;
+  }
+
+  function getSimulationState() {
+    const editor = state.app?.circuitEditor || state.editor;
+    if (editor && typeof editor.running === 'boolean') return editor.running;
+    if (typeof state.simRunning === 'boolean') return state.simRunning;
+    if (typeof document !== 'undefined') {
+      const stopIcon = document.querySelector('#SIMULATION_ID .js-simulation-stop, .js-toggleSimulation .js-simulation-stop');
+      if (stopIcon && stopIcon.classList && !stopIcon.classList.contains('hidden')) return true;
+      const playIcon = document.querySelector('#SIMULATION_ID .js-simulation-play, .js-toggleSimulation .js-simulation-play');
+      if (playIcon && playIcon.classList && !playIcon.classList.contains('hidden')) return false;
+      const textEl = document.querySelector('#SIMULATION_ID .js-simulation-text, .js-toggleSimulation .js-simulation-text');
+      const txt = (textEl?.textContent || '').trim().toLowerCase();
+      if (txt.includes('stop') || txt.includes('зупинити') || txt.includes('остановить')) return true;
+      if (txt.includes('start') || txt.includes('почати') || txt.includes('начать')) return false;
+    }
+    return null;
+  }
+
+  function readProperties(device) {
+    const out = {};
+    const props = device?.properties;
+    if (!props) return out;
+    const put = (val, key) => {
+      const k = key ?? val?.id ?? val?.name;
+      if (k === undefined) return;
+      out[k] = val && typeof val === 'object' ? {
+        id: val.id,
+        name: val.name,
+        value: val.value ?? val.val,
+        unit: val.unit,
+      } : val;
+    };
+    if (typeof props.forEach === 'function') {
+      props.forEach((v, k) => put(v, k));
+    } else if (typeof props === 'object') {
+      for (const [k, v] of Object.entries(props)) put(v, k);
+    }
+    return out;
+  }
+
+  function getSubdevice(device) {
+    if (!device) return null;
+    if (typeof device.getSubdevice === 'function') return device.getSubdevice(0) || null;
+    if (device.subdevice && typeof device.subdevice.getIndex === 'function') return device.subdevice.getIndex(0) || null;
+    return null;
+  }
+
+  function getDeviceTerminals(device) {
+    const sub = getSubdevice(device);
+    const terms = toArray(sub?.terminals || device?.terminals);
+    return terms.map((t) => ({
+      id: callOrVal(t, 'id'),
+      name: (typeof device.getTerminalName === 'function' ? device.getTerminalName(t) : null)
+        || callOrVal(t, 'name')
+        || callOrVal(t, 'bbid')
+        || callOrVal(t, 'spid'),
+      spid: callOrVal(t, 'spid'),
+      sdid: callOrVal(t, 'sdid'),
+      bbid: callOrVal(t, 'bbid'),
+    }));
+  }
+
+  function getDevicePosition(device) {
+    const bb = typeof device?.breadboard === 'function' ? device.breadboard() : device?.breadboard;
+    if (!bb) return null;
+    const pos = callOrVal(bb, 'position') || bb.pos || null;
+    const rotate = callOrVal(bb, 'rotate');
+    return {
+      x: typeof pos?.x === 'number' ? pos.x : null,
+      y: typeof pos?.y === 'number' ? pos.y : null,
+      rotation: typeof rotate === 'number' ? rotate : null,
+    };
+  }
+
+  function serializeDevice(device, includeDetails = false) {
+    const desc = (typeof device.getDescription === 'function' ? device.getDescription() : device.description) || {};
+    const devDesc = desc.device || desc;
+    const base = {
+      id: callOrVal(device, 'id'),
+      name: callOrVal(device, 'name') || (typeof device.getBaseName === 'function' ? device.getBaseName() : undefined),
+      typeId: devDesc.id ?? desc.id ?? null,
+      typeName: devDesc.name ?? desc.name ?? null,
+      position: getDevicePosition(device),
+      properties: readProperties(device),
+    };
+    if (includeDetails) {
+      base.terminals = getDeviceTerminals(device);
+      if (typeof device.getCode === 'function') {
+        try {
+          const code = device.getCode();
+          if (typeof code === 'string' && code.length > 0) base.code = code;
+        } catch {
+          // non-programmable component
+        }
+      }
+    }
+    return base;
+  }
+
+  function findTerminalOwner(circuit, terminal) {
+    if (!terminal) return { deviceId: null, deviceName: null, terminal: null };
+    const termId = callOrVal(terminal, 'id');
+    for (const dev of toArray(circuit?.devices)) {
+      const sub = getSubdevice(dev);
+      for (const t of toArray(sub?.terminals || dev?.terminals)) {
+        if (t === terminal || (termId && callOrVal(t, 'id') === termId)) {
+          const tName = (typeof dev.getTerminalName === 'function' ? dev.getTerminalName(t) : null)
+            || callOrVal(t, 'name')
+            || callOrVal(t, 'bbid')
+            || callOrVal(t, 'spid');
+          return {
+            deviceId: callOrVal(dev, 'id'),
+            deviceName: callOrVal(dev, 'name'),
+            terminal: tName,
+            terminalId: termId,
+          };
+        }
+      }
+    }
+    return {
+      deviceId: null,
+      deviceName: null,
+      terminal: callOrVal(terminal, 'name') || callOrVal(terminal, 'bbid') || callOrVal(terminal, 'spid'),
+      terminalId: termId,
+    };
+  }
+
+  function serializeWire(circuit, wire) {
+    const begin = typeof wire.begin === 'function' ? wire.begin() : wire.begin;
+    const end = typeof wire.end === 'function' ? wire.end() : wire.end;
+    return {
+      id: callOrVal(wire, 'id'),
+      color: callOrVal(wire, 'color') || null,
+      insert: callOrVal(wire, 'insert') ?? null,
+      from: findTerminalOwner(circuit, begin),
+      to: findTerminalOwner(circuit, end),
+    };
+  }
+
+  function findDevice(circuit, ref) {
+    if (!circuit || !ref) return null;
+    if (typeof circuit.getDeviceById === 'function') {
+      const byId = circuit.getDeviceById(ref);
+      if (byId) return byId;
+    }
+    if (typeof circuit.findElementByName === 'function') {
+      const byName = circuit.findElementByName(ref);
+      if (byName) return byName;
+    }
+    const target = String(ref).toLowerCase();
+    for (const dev of toArray(circuit.devices)) {
+      const id = String(callOrVal(dev, 'id') ?? '');
+      const name = String(callOrVal(dev, 'name') ?? '');
+      if (id === String(ref) || name.toLowerCase() === target) return dev;
+    }
+    return null;
+  }
+
+  function findTerminal(device, terminalRef) {
+    if (!device || !terminalRef) return null;
+    const sub = getSubdevice(device);
+    const terms = toArray(sub?.terminals || device?.terminals);
+    const target = String(terminalRef).toLowerCase();
+    for (const t of terms) {
+      const name = String((typeof device.getTerminalName === 'function' ? device.getTerminalName(t) : '') || callOrVal(t, 'name') || '');
+      const id = String(callOrVal(t, 'id') ?? '');
+      const spid = String(callOrVal(t, 'spid') ?? '');
+      const bbid = String(callOrVal(t, 'bbid') ?? '');
+      if (id === String(terminalRef) || name.toLowerCase() === target || spid.toLowerCase() === target || bbid.toLowerCase() === target) {
+        return t;
+      }
+    }
+    return null;
+  }
+
+  function requireCircuit() {
+    const circuit = getCircuit();
+    if (!circuit) {
+      const err = new Error('Tinkercad Circuits editor instance is not ready on this tab.');
+      err.code = 'EDITOR_NOT_READY';
+      throw err;
+    }
+    return circuit;
+  }
+
+  function setDevicePosition(device, x, y, rotation) {
+    const bb = typeof device.breadboard === 'function' ? device.breadboard() : device.breadboard;
+    if (!bb) return false;
+    if (typeof x === 'number' || typeof y === 'number') {
+      const cur = callOrVal(bb, 'position') || bb.pos || { x: 0, y: 0 };
+      const nx = typeof x === 'number' ? x : cur.x;
+      const ny = typeof y === 'number' ? y : cur.y;
+      if (typeof bb.position === 'function') {
+        bb.position({ x: nx, y: ny });
+      } else if (cur && typeof cur === 'object') {
+        if (typeof x === 'number') cur.x = nx;
+        if (typeof y === 'number') cur.y = ny;
+        bb.position = cur;
+      }
+    }
+    if (typeof rotation === 'number') {
+      if (typeof bb.rotate === 'function') bb.rotate(rotation);
+      else bb.rotate = rotation;
+    }
+    return true;
+  }
+
+  function applyProperties(device, props) {
+    if (!props || typeof props !== 'object') return;
+    for (const [key, value] of Object.entries(props)) {
+      if (typeof device.setProperty === 'function') {
+        device.setProperty(key, value);
+      } else if (device.properties && typeof device.properties.put === 'function') {
+        device.properties.put(key, { id: key, name: key, value });
+      }
+    }
+  }
+
+  // ---- Command handlers ----
+
+  const handlers = {
+    status() {
+      const circuit = getCircuit();
+      const devices = circuit ? toArray(circuit.devices) : [];
+      const wires = circuit ? toArray(circuit.wires) : [];
+      return {
+        ready: Boolean(circuit),
+        url: typeof location !== 'undefined' ? location.href : null,
+        title: typeof document !== 'undefined' ? document.title : null,
+        simulating: getSimulationState(),
+        deviceCount: devices.length,
+        wireCount: wires.length,
+        hasCircuitsGlobal: Boolean(typeof window !== 'undefined' && window.Circuits),
+        hasSimulationButton: Boolean(typeof document !== 'undefined' && document.querySelector('#SIMULATION_ID, .js-toggleSimulation')),
+      };
+    },
+
+    get_summary() {
+      const circuit = requireCircuit();
+      const devices = toArray(circuit.devices).map((d) => serializeDevice(d, false));
+      const wires = toArray(circuit.wires).map((w) => serializeWire(circuit, w));
+      return {
+        simulating: getSimulationState(),
+        deviceCount: devices.length,
+        wireCount: wires.length,
+        devices,
+        wires,
+      };
+    },
+
+    get_device({ device }) {
+      const circuit = requireCircuit();
+      const found = findDevice(circuit, device);
+      if (!found) throw new Error(`Device not found: ${device}`);
+      return serializeDevice(found, true);
+    },
+
+    list_catalog({ query = '', limit = 40 } = {}) {
+      const components = typeof window !== 'undefined' ? window.Circuits?.localText?._components : null;
+      const q = String(query || '').trim().toLowerCase();
+      const items = [];
+      if (components && typeof components === 'object') {
+        for (const [id, info] of Object.entries(components)) {
+          if (!info || typeof info !== 'object') continue;
+          const name = String(info.name || '');
+          const desc = String(info.description || '');
+          if (q && !id.toLowerCase().includes(q) && !name.toLowerCase().includes(q) && !desc.toLowerCase().includes(q)) {
+            continue;
+          }
+          items.push({ id, name, description: desc || undefined });
+          if (items.length >= Math.min(Math.max(Number(limit) || 40, 1), 200)) break;
+        }
+      }
+      return { count: items.length, items };
+    },
+
+    add_component({ deviceId, x, y, rotation, name, properties }) {
+      const circuit = requireCircuit();
+      const root = getRoot();
+      if (typeof circuit.addDevice !== 'function') {
+        throw new Error('CircuitData.addDevice is not available');
+      }
+      const desc = root?.deviceLib?.getPackagedDeviceDescription?.(deviceId);
+      if (!desc) {
+        throw new Error(`Device definition not found in deviceLib for id: ${deviceId}`);
+      }
+      const created = circuit.addDevice(desc, properties);
+      if (!created) throw new Error(`Failed to add component: ${deviceId}`);
+      if (name && typeof created.setName === 'function') created.setName(String(name));
+      setDevicePosition(created, x, y, rotation);
+      return serializeDevice(created, true);
+    },
+
+    update_component({ device, x, y, rotation, name, properties, code }) {
+      const circuit = requireCircuit();
+      const found = findDevice(circuit, device);
+      if (!found) throw new Error(`Device not found: ${device}`);
+      if (typeof name === 'string' && typeof found.setName === 'function') found.setName(name);
+      if (typeof x === 'number' || typeof y === 'number' || typeof rotation === 'number') {
+        setDevicePosition(found, x, y, rotation);
+      }
+      if (properties && typeof properties === 'object') applyProperties(found, properties);
+      if (typeof code === 'string' && typeof found.setCode === 'function') found.setCode(code);
+      return serializeDevice(found, true);
+    },
+
+    remove_component({ device }) {
+      const circuit = requireCircuit();
+      const found = findDevice(circuit, device);
+      if (!found) throw new Error(`Device not found: ${device}`);
+      const id = callOrVal(found, 'id');
+      const name = callOrVal(found, 'name');
+      if (typeof circuit.removeDevice === 'function') circuit.removeDevice(found);
+      else if (typeof found.remove === 'function') found.remove();
+      else throw new Error('No removeDevice/remove method available');
+      return { removed: true, id, name };
+    },
+
+    add_wire({ from, to, color = 'green' }) {
+      const circuit = requireCircuit();
+      const WireCtor = typeof window !== 'undefined' ? window.Circuits?.BendableWireData : null;
+      if (typeof WireCtor !== 'function') {
+        throw new Error('Circuits.BendableWireData constructor is not available');
+      }
+      const fromDev = findDevice(circuit, from?.device);
+      if (!fromDev) throw new Error(`Source device not found: ${from?.device}`);
+      const toDev = findDevice(circuit, to?.device);
+      if (!toDev) throw new Error(`Target device not found: ${to?.device}`);
+      const fromTerm = findTerminal(fromDev, from?.terminal);
+      if (!fromTerm) throw new Error(`Source terminal not found: ${from?.terminal}`);
+      const toTerm = findTerminal(toDev, to?.terminal);
+      if (!toTerm) throw new Error(`Target terminal not found: ${to?.terminal}`);
+      const wire = new WireCtor(getRoot(), fromTerm, toTerm, { color });
+      if (circuit.wires && typeof circuit.wires.add === 'function') {
+        circuit.wires.add(wire);
+      }
+      if (typeof wire.updateNets === 'function') wire.updateNets();
+      return serializeWire(circuit, wire);
+    },
+
+    remove_wire({ wireId }) {
+      const circuit = requireCircuit();
+      const wires = toArray(circuit.wires);
+      const wire = wires.find((w) => String(callOrVal(w, 'id')) === String(wireId));
+      if (!wire) throw new Error(`Wire not found: ${wireId}`);
+      if (typeof wire.remove === 'function') wire.remove();
+      if (circuit.wires && typeof circuit.wires.remove === 'function') circuit.wires.remove(wire);
+      return { removed: true, id: callOrVal(wire, 'id') };
+    },
+
+    simulation({ action = 'status' } = {}) {
+      const current = getSimulationState();
+      if (action === 'status') {
+        return { action, simulating: current };
+      }
+      const sm = state.app?.stateMachine || state.stateMachine;
+      const events = typeof window !== 'undefined' ? window.Circuits?.GuiEvents : null;
+      const shouldStart = action === 'start' || (action === 'toggle' && current !== true);
+      const shouldStop = action === 'stop' || (action === 'toggle' && current === true);
+
+      if (sm && typeof sm.handle === 'function' && events) {
+        if (shouldStart && events.SIMULATOR_START !== undefined) {
+          sm.handle(events.SIMULATOR_START);
+          state.simRunning = true;
+          return { action, method: 'stateMachine', simulating: getSimulationState() };
+        }
+        if (shouldStop && events.SIMULATOR_STOP !== undefined) {
+          sm.handle(events.SIMULATOR_STOP);
+          state.simRunning = false;
+          return { action, method: 'stateMachine', simulating: getSimulationState() };
+        }
+      }
+
+      if (typeof document !== 'undefined') {
+        const btn = document.querySelector('#SIMULATION_ID, .js-toggleSimulation');
+        if (btn) {
+          const needsClick = action === 'toggle'
+            || (action === 'start' && current !== true)
+            || (action === 'stop' && current !== false);
+          if (needsClick && typeof btn.click === 'function') btn.click();
+          return { action, method: 'dom', simulating: getSimulationState() };
+        }
+      }
+
+      throw new Error('Simulation controller and #SIMULATION_ID button are unavailable');
+    },
+
+    export_json() {
+      const circuit = requireCircuit();
+      if (typeof circuit.getJSON === 'function') {
+        return { json: circuit.getJSON() };
+      }
+      return { json: JSON.stringify(circuit) };
+    },
+  };
+
+  function handleMessage(event) {
+    if (typeof window === 'undefined' || event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.source !== REQ_SOURCE || !msg.id) return;
+
+    const handler = Object.hasOwn(handlers, msg.command) ? handlers[msg.command] : null;
+    if (!handler) {
+      window.postMessage({
+        source: RES_SOURCE,
+        id: msg.id,
+        ok: false,
+        error: `Unknown bridge command: ${msg.command}`,
+      }, '*');
+      return;
+    }
+
+    try {
+      const result = handler(msg.params || {});
+      window.postMessage({
+        source: RES_SOURCE,
+        id: msg.id,
+        ok: true,
+        result,
+      }, '*');
+    } catch (err) {
+      window.postMessage({
+        source: RES_SOURCE,
+        id: msg.id,
+        ok: false,
+        error: err?.message || String(err),
+      }, '*');
+    }
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', handleMessage);
+  }
+})();

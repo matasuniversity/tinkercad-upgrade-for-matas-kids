@@ -1,13 +1,33 @@
 {
   "manifest_version": 3,
   "name": "Tinkercad Upgrade for Matas Kids",
-  "version": "0.2.0",
-  "description": "Українська локалізація Tinkercad, Circuits і 3D Design для MATAS Kids.",
-  "content_scripts": [{
-    "matches": ["https://www.tinkercad.com/*", "https://editor.tinkercad.com/*", "https://tinkercad.com/*"],
-    "run_at": "document_start",
-    "world": "MAIN",
-    "all_frames": true,
-    "js": ["uk.js", "localize.js"]
-  }]
+  "version": "0.3.0",
+  "description": "Українська локалізація Tinkercad та MCP-міст для Circuits (MATAS Kids).",
+  "permissions": ["tabs"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.tinkercad.com/*", "https://editor.tinkercad.com/*", "https://tinkercad.com/*"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true,
+      "js": ["uk.js", "localize.js"]
+    },
+    {
+      "matches": ["https://www.tinkercad.com/*", "https://editor.tinkercad.com/*", "https://tinkercad.com/*"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true,
+      "js": ["circuits-bridge.js"]
+    },
+    {
+      "matches": ["https://www.tinkercad.com/*", "https://editor.tinkercad.com/*", "https://tinkercad.com/*"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "js": ["bridge-relay.js"]
+    }
+  ]
 }
