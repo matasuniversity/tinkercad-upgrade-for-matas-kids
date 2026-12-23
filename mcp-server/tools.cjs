@@ -1,0 +1,191 @@
+'use strict';
+
+const TOOLS = [
+  {
+    name: 'circuits_status',
+    description: 'Check connection status to the open Tinkercad Circuits tab, simulation state, and component/wire counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_get_summary',
+    description: 'Read all components (id, name, type, position, properties) and wire connections from the open circuit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_get_device',
+    description: 'Read detailed information for one component by ID or name, including terminals, properties, and code if programmable.',
+    inputSchema: {
+      type: 'object',
+      required: ['device'],
+      properties: {
+        device: { type: 'string', description: 'Component ID or name (e.g., "R1" or "U1").' },
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_list_catalog',
+    description: 'Search available Tinkercad Circuits component types from the loaded device dictionary.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional substring filter by ID, name, or description.' },
+        limit: { type: 'number', description: 'Maximum results (1-200, default 40).' },
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_add_component',
+    description: 'Add a new component to the open circuit using its Tinkercad deviceId.',
+    inputSchema: {
+      type: 'object',
+      required: ['deviceId'],
+      properties: {
+        deviceId: { type: 'string', description: 'Device ID from circuits_list_catalog.' },
+        name: { type: 'string', description: 'Optional component label/name.' },
+        x: { type: 'number', description: 'Optional breadboard X coordinate.' },
+        y: { type: 'number', description: 'Optional breadboard Y coordinate.' },
+        rotation: { type: 'number', description: 'Optional rotation in degrees.' },
+        properties: { type: 'object', description: 'Optional initial component properties.' },
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_update_component',
+    description: 'Move, rotate, rename, update properties, or replace code on an existing component.',
+    inputSchema: {
+      type: 'object',
+      required: ['device'],
+      properties: {
+        device: { type: 'string', description: 'Component ID or name.' },
+        name: { type: 'string', description: 'New component label/name.' },
+        x: { type: 'number', description: 'New breadboard X coordinate.' },
+        y: { type: 'number', description: 'New breadboard Y coordinate.' },
+        rotation: { type: 'number', description: 'New rotation in degrees.' },
+        properties: { type: 'object', description: 'Property key/value updates.' },
+        code: { type: 'string', description: 'Optional source code for programmable devices (Arduino/micro:bit).' },
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_remove_component',
+    description: 'Remove a component from the open circuit by ID or name.',
+    inputSchema: {
+      type: 'object',
+      required: ['device'],
+      properties: {
+        device: { type: 'string', description: 'Component ID or name.' },
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_add_wire',
+    description: 'Create a wire connecting two component terminals.',
+    inputSchema: {
+      type: 'object',
+      required: ['from', 'to'],
+      properties: {
+        from: {
+          type: 'object',
+          required: ['device', 'terminal'],
+          properties: {
+            device: { type: 'string', description: 'Source component ID or name.' },
+            terminal: { type: 'string', description: 'Source terminal name, ID, spid, or bbid.' },
+          },
+        },
+        to: {
+          type: 'object',
+          required: ['device', 'terminal'],
+          properties: {
+            device: { type: 'string', description: 'Target component ID or name.' },
+            terminal: { type: 'string', description: 'Target terminal name, ID, spid, or bbid.' },
+          },
+        },
+        color: { type: 'string', description: 'Optional wire color (default "green").' },
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_remove_wire',
+    description: 'Remove a wire from the open circuit by its ID.',
+    inputSchema: {
+      type: 'object',
+      required: ['wireId'],
+      properties: {
+        wireId: { type: 'string', description: 'Wire ID from circuits_get_summary.' },
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_simulation',
+    description: 'Start, stop, toggle, or query the Tinkercad Circuits simulation.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['start', 'stop', 'toggle', 'status'],
+          description: 'Simulation control action.',
+        },
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+  {
+    name: 'circuits_export_json',
+    description: 'Export the raw CircuitData JSON from the open Tinkercad Circuits editor.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
+      },
+    },
+  },
+];
+
+const TOOL_TO_COMMAND = {
+  circuits_status: 'status',
+  circuits_get_summary: 'get_summary',
+  circuits_get_device: 'get_device',
+  circuits_list_catalog: 'list_catalog',
+  circuits_add_component: 'add_component',
+  circuits_update_component: 'update_component',
+  circuits_remove_component: 'remove_component',
+  circuits_add_wire: 'add_wire',
+  circuits_remove_wire: 'remove_wire',
+  circuits_simulation: 'simulation',
+  circuits_export_json: 'export_json',
+};
+
+async function callTool(bridge, name, args = {}) {
+  const command = Object.hasOwn(TOOL_TO_COMMAND, name) ? TOOL_TO_COMMAND[name] : null;
+  if (!command) {
+    throw new Error(`Unknown tool: ${name}`);
+  }
+  if (name === 'circuits_status' && !bridge.isConnected()) {
+    return {
+      extensionConnected: false,
+      message: 'Chrome extension is not connected to ws://127.0.0.1:47321/ws. Load the extension and open Tinkercad Circuits.',
+    };
+  }
+  return bridge.call(command, args || {});
+}
+
+module.exports = { TOOLS, TOOL_TO_COMMAND, callTool };
