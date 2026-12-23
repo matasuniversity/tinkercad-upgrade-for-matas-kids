@@ -37,7 +37,7 @@ function createDispatcher(bridge) {
           protocolVersion: params?.protocolVersion || DEFAULT_PROTOCOL,
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
-          instructions: 'Start with circuits_list_projects. Use the chosen tabId for every call and the board ID as device. Stop simulation before editing. Read blocks and their revision, edit, then verify by reading again.',
+          instructions: 'Start with circuits_list_projects. Use the chosen tabId for every call and the board ID as device. Stop simulation before editing. Read blocks and their revision, edit, then verify by reading again. circuits_add_wire routes wires with right angles and colors them by pin role by default (red 5V, black GND, orange 3.3V, green signals, yellow analog, blue buses). After building or changing a circuit, call circuits_autoroute (preview first when unsure) and circuits_validate_layout. Use circuits_route_wire for a single wire and circuits_organize_layout only when the user asks to rearrange components.',
         });
         return;
       }

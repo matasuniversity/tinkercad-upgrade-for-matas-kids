@@ -23,21 +23,29 @@ function createMockCircuitEnv() {
     forEach(fn) { this.map.forEach((v, k) => fn(v, k)); }
   }
 
-  function makeTerminal(id, name, spid, bbid) {
+  function makeTerminal(id, name, spid, bbid, x, y) {
     return {
       id: () => id,
       name: () => name,
       spid: () => spid || name,
       bbid: () => bbid || name,
+      ...(typeof x === 'number' ? { x, y } : {}),
     };
   }
 
-  function makeDevice({ id, name, typeId, typeName, x = 0, y = 0, rotation = 0, terminals = [], props = {}, code = '' }) {
+  function makeDevice({ id, name, typeId, typeName, x = 0, y = 0, rotation = 0, width = 10, height = 30, terminals = [], props = {}, code = '' }) {
     let _name = name;
     let _pos = { x, y };
     let _rot = rotation;
     let _code = code;
     const _props = new MockMap(props);
+    // Terminal coordinates follow the device, like Tinkercad's terminal positions do.
+    for (const t of terminals) {
+      const rx = (typeof t.x === 'number' ? t.x : x) - x;
+      const ry = (typeof t.y === 'number' ? t.y : y) - y;
+      Object.defineProperty(t, 'x', { get: () => _pos.x + rx, enumerable: true, configurable: true });
+      Object.defineProperty(t, 'y', { get: () => _pos.y + ry, enumerable: true, configurable: true });
+    }
     const _sub = { terminals: new HashSet(terminals) };
     const dev = {
       id: () => id,
@@ -51,6 +59,7 @@ function createMockCircuitEnv() {
       getTerminalName: (t) => t.name(),
       breadboard: () => ({
         position(next) { if (next) _pos = { ...next }; return _pos; },
+        getBoundingBox: () => ({ x: _pos.x, y: _pos.y, width, height }),
         rotate(next) { if (typeof next === 'number') _rot = next; return _rot; },
       }),
       getCode: () => _code,
@@ -64,8 +73,8 @@ function createMockCircuitEnv() {
     return dev;
   }
 
-  const ledTerms = [makeTerminal('t-led-a', 'Anode', 'a'), makeTerminal('t-led-c', 'Cathode', 'c')];
-  const resTerms = [makeTerminal('t-res-1', 'Terminal 1', '1'), makeTerminal('t-res-2', 'Terminal 2', '2')];
+  const ledTerms = [makeTerminal('t-led-a', 'Anode', 'a', undefined, 15, 20), makeTerminal('t-led-c', 'Cathode', 'c', undefined, 15, 50)];
+  const resTerms = [makeTerminal('t-res-1', 'Terminal 1', '1', undefined, 45, 20), makeTerminal('t-res-2', 'Terminal 2', '2', undefined, 45, 50)];
 
   const led = makeDevice({
     id: 'dev-1',
@@ -74,6 +83,8 @@ function createMockCircuitEnv() {
     typeName: 'LED',
     x: 10,
     y: 20,
+    width: 10,
+    height: 30,
     terminals: ledTerms,
     props: { color: { id: 'color', name: 'color', value: 'red' } },
   });
@@ -84,6 +95,8 @@ function createMockCircuitEnv() {
     typeName: 'Resistor',
     x: 40,
     y: 20,
+    width: 10,
+    height: 30,
     terminals: resTerms,
     props: { resistance: { id: 'resistance', name: 'resistance', value: '220' } },
   });
@@ -141,6 +154,7 @@ function createMockCircuitEnv() {
   });
   context.window = context;
 
+  vm.runInContext(fs.readFileSync(require.resolve('../extension/routing.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(require.resolve('../extension/circuits-bridge.js'), 'utf8'), context);
 
   // Now simulate Tinkercad loading Circuits bundle after document_start.
@@ -180,11 +194,30 @@ function createMockCircuitEnv() {
     },
     BendableWireData: function BendableWireData(_root, begin, end, opts = {}) {
       const id = `wire-${++idSeq}`;
+      let color = opts.color || 'green';
+      class MockPoint {
+        constructor(x, y) { this.x = x; this.y = y; }
+        endpoint() { return new MockPoint(this.x, this.y); }
+      }
+      class TerminalPoint {
+        constructor(terminal) { this.terminal = terminal; }
+        endpoint() { return new MockPoint(this.terminal.x, this.terminal.y); }
+        isStartOffset() { return false; }
+        isEndOffset() { return false; }
+      }
       this.id = () => id;
       this.begin = () => begin;
       this.end = () => end;
-      this.color = () => opts.color || 'green';
+      this.color = (value) => { if (value !== undefined) color = value; return color; };
       this.insert = () => opts.insert ?? null;
+      this.objects = {
+        items: [new TerminalPoint(begin), new TerminalPoint(end)],
+        size() { return this.items.length; },
+        get(i) { return this.items[i]; },
+        remove(i) { this.items.splice(i, 1); },
+        insert(i, item) { this.items.splice(i, 0, item); },
+      };
+      this.addPoint = (point, index) => { this.objects.insert(index, new MockPoint(point.x, point.y)); };
       this.updateNets = () => {};
       this.remove = () => circuit.wires.remove(this);
     },
@@ -208,7 +241,7 @@ function createMockCircuitEnv() {
     return posted[0];
   }
 
-  return { send, circuit, root, editor, eventsLog, simButton };
+  return { send, circuit, root, editor, eventsLog, simButton, makeDevice, makeTerminal };
 }
 
 test('bridge status, summary, device details, and catalog search', () => {
@@ -328,7 +361,7 @@ test('bridge captures Circuits app even when localize.js already watches window.
   context.window = context;
 
   // Load in exact manifest order: uk.js, localize.js, circuits-bridge.js
-  for (const file of ['uk.js', 'localize.js', 'circuits-bridge.js']) {
+  for (const file of ['uk.js', 'localize.js', 'routing.js', 'circuits-bridge.js']) {
     vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context);
   }
 
@@ -398,4 +431,199 @@ test('program discovery, board selection and stale-write protection', () => {
   b.getCodeId = () => 995;
   assert.equal(send('get_blocks').ok, false);
   assert.equal(send('get_blocks', {device: program.device}).result.code, 'changed();');
+});
+
+function addMcu(env, extraTerms = []) {
+  const terms = [
+    env.makeTerminal('m-5v', '5V', '5v', '5v', 105, 20),
+    env.makeTerminal('m-gnd', 'GND', 'gnd', 'gnd', 110, 20),
+    env.makeTerminal('m-33v', '3.3V', '33v', '33v', 115, 20),
+    env.makeTerminal('m-a0', 'A0', 'a0', 'a0', 120, 20),
+    env.makeTerminal('m-sda', 'SDA', 'sda', 'sda', 125, 20),
+    env.makeTerminal('m-d13', 'D13', '13', '13', 128, 20),
+    ...extraTerms,
+  ];
+  const mcu = env.makeDevice({
+    id: 'dev-mcu', name: 'MCU1', typeId: '1', typeName: 'Board',
+    x: 100, y: 20, width: 30, height: 30, terminals: terms,
+  });
+  env.circuit.devices.add(mcu);
+  return mcu;
+}
+
+function isOrthogonal(points) {
+  return points.slice(1).every((p, i) => p.x === points[i].x || p.y === points[i].y);
+}
+
+const plain = value => JSON.parse(JSON.stringify(value));
+
+test('bridge add_wire auto-routes by default and colors by pin role', () => {
+  const cases = [
+    ['5V', 'LED1', 'Anode', 'red', [105, 20], [15, 20]],
+    ['GND', 'LED1', 'Cathode', 'black', [110, 20], [15, 50]],
+    ['3.3V', 'LED1', 'Anode', 'orange', [115, 20], [15, 20]],
+    ['A0', 'LED1', 'Anode', 'yellow', [120, 20], [15, 20]],
+    ['SDA', 'R1', 'Terminal 1', 'blue', [125, 20], [45, 20]],
+    ['D13', 'R1', 'Terminal 2', 'green', [128, 20], [45, 50]],
+  ];
+  for (const [pin, device, terminal, color, start, end] of cases) {
+    const env = createMockCircuitEnv();
+    addMcu(env);
+    const res = env.send('add_wire', { from: { device: 'MCU1', terminal: pin }, to: { device, terminal } });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.result.color, color);
+    assert.equal(res.result.fixed, false);
+    assert.deepEqual(plain(res.result.points[0]), { x: start[0], y: start[1] });
+    assert.deepEqual(plain(res.result.points.at(-1)), { x: end[0], y: end[1] });
+    assert.ok(res.result.points.length >= 2);
+    assert.ok(isOrthogonal(res.result.points), `${pin}: ${JSON.stringify(res.result.points)}`);
+  }
+
+  const env = createMockCircuitEnv();
+  addMcu(env);
+  const raw = env.send('add_wire', {
+    from: { device: 'MCU1', terminal: '5V' }, to: { device: 'LED1', terminal: 'Anode' },
+    color: 'purple', route: false,
+  });
+  assert.equal(raw.ok, true);
+  assert.equal(raw.result.color, 'purple');
+  assert.equal(raw.result.points.length, 2);
+
+  env.send('simulation', { action: 'start' });
+  const blocked = env.send('add_wire', {
+    from: { device: 'MCU1', terminal: 'GND' }, to: { device: 'LED1', terminal: 'Cathode' },
+  });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /Stop simulation before routing/);
+  assert.equal(env.circuit.wires.toArray().length, 1);
+});
+
+test('bridge route_wire supports preview, bends, auto routing, colors and fixed wires', () => {
+  const env = createMockCircuitEnv();
+  const { send } = env;
+  const added = send('add_wire', {
+    from: { device: 'LED1', terminal: 'Anode' }, to: { device: 'R1', terminal: 'Terminal 1' }, route: false,
+  });
+  assert.equal(added.ok, true);
+  const id = added.result.id;
+
+  const preview = send('route_wire', { wireId: id, bends: [{ x: 15, y: 10 }, { x: 45, y: 10 }], preview: true });
+  assert.equal(preview.ok, true, preview.error);
+  assert.equal(preview.result.preview, true);
+  assert.deepEqual([...preview.result.changed], [id]);
+  assert.equal(send('get_summary').result.wires[0].points.length, 2);
+
+  const written = send('route_wire', { wireId: id, bends: [{ x: 15, y: 10 }, { x: 45, y: 10 }] });
+  assert.equal(written.ok, true, written.error);
+  assert.equal(written.result.preview, false);
+  assert.deepEqual(plain(send('get_summary').result.wires[0].points), [
+    { x: 15, y: 20 }, { x: 15, y: 10 }, { x: 45, y: 10 }, { x: 45, y: 20 },
+  ]);
+
+  const cleared = send('route_wire', { wireId: id, bends: [] });
+  assert.equal(cleared.ok, true, cleared.error);
+  const autoPoints = send('get_summary').result.wires[0].points;
+  assert.ok(autoPoints.length >= 3);
+  assert.ok(isOrthogonal(autoPoints));
+
+  const colorPreview = send('route_wire', { wireId: id, color: 'blue', preview: true });
+  assert.equal(colorPreview.ok, true);
+  assert.deepEqual([...colorPreview.result.changed], [id]);
+  assert.equal(send('get_summary').result.wires[0].color, 'green');
+  const colored = send('route_wire', { wireId: id, color: 'blue' });
+  assert.equal(colored.ok, true);
+  assert.equal(send('get_summary').result.wires[0].color, 'blue');
+
+  assert.match(send('route_wire', {}).error, /wireId required/);
+  assert.match(send('route_wire', { wireId: 'missing' }).error, /Unknown or fixed wire/);
+  assert.match(send('route_wire', { wireId: id, bends: 'bad' }).error, /Invalid bends/);
+
+  const native = env.circuit.wires.toArray()[0];
+  native.insert = () => 'locked';
+  assert.match(send('route_wire', { wireId: id }).error, /Unknown or fixed wire/);
+  const validated = send('validate_layout', {});
+  assert.deepEqual([...validated.result.fixed], [id]);
+  const routed = send('autoroute', {});
+  assert.equal(routed.ok, true);
+  assert.ok(!routed.result.changed.includes(id));
+});
+
+test('bridge autoroute, recolor, organize_layout and preview recording', () => {
+  const env = createMockCircuitEnv();
+  const { send, circuit, root } = env;
+  const log = [];
+  root.rec = () => log.push('start');
+  root.stopRec = () => log.push('publish');
+  root.cancelRec = () => log.push('cancel');
+
+  const a = send('add_wire', {
+    from: { device: 'LED1', terminal: 'Anode' }, to: { device: 'R1', terminal: 'Terminal 2' }, route: false,
+  });
+  const b = send('add_wire', {
+    from: { device: 'LED1', terminal: 'Cathode' }, to: { device: 'R1', terminal: 'Terminal 1' }, route: false,
+  });
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  const ids = [a.result.id, b.result.id];
+  const before = send('validate_layout', {}).result;
+  assert.equal(before.counts.diagonals, 2);
+  assert.equal(before.ok, false);
+
+  log.length = 0;
+  const preview = send('autoroute', { preview: true });
+  assert.equal(preview.ok, true, preview.error);
+  assert.equal(preview.result.preview, true);
+  assert.deepEqual([...preview.result.changed].sort(), [...ids].sort());
+  assert.equal(preview.result.ok, true);
+  assert.equal(send('validate_layout', {}).result.counts.diagonals, 2);
+  assert.deepEqual(log, []);
+
+  const write = send('autoroute', {});
+  assert.equal(write.ok, true, write.error);
+  assert.equal(write.result.ok, true);
+  const after = send('validate_layout', {}).result;
+  assert.equal(after.counts.diagonals, 0);
+  assert.equal(after.ok, true);
+  assert.deepEqual(log, ['start', 'publish']);
+  for (const wire of send('get_summary').result.wires) assert.ok(isOrthogonal(wire.points));
+
+  // Recolor is opt-in and preserves the new paths.
+  send('route_wire', { wireId: ids[0], color: 'purple' });
+  assert.equal(send('get_summary').result.wires.find(w => w.id === ids[0]).color, 'purple');
+  log.length = 0;
+  const recolorPreview = send('autoroute', { recolor: true, preview: true });
+  assert.equal(recolorPreview.ok, true);
+  assert.ok(recolorPreview.result.changed.includes(ids[0]));
+  assert.equal(send('get_summary').result.wires.find(w => w.id === ids[0]).color, 'purple');
+  assert.deepEqual(log, []);
+  const recolored = send('autoroute', { recolor: true });
+  assert.equal(recolored.ok, true);
+  assert.equal(send('get_summary').result.wires.find(w => w.id === ids[0]).color, 'green');
+
+  // Organize preview changes nothing; the write moves components and reconnects their wires.
+  const positionsBefore = send('get_summary').result.devices.map(d => ({ id: d.id, ...d.position }));
+  log.length = 0;
+  const orgPreview = send('organize_layout', { preview: true });
+  assert.equal(orgPreview.ok, true, orgPreview.error);
+  assert.equal(orgPreview.result.moves.length, 2);
+  assert.deepEqual(send('get_summary').result.devices.map(d => ({ id: d.id, ...d.position })), positionsBefore);
+  assert.deepEqual(log, []);
+
+  const orgWrite = send('organize_layout', {});
+  assert.equal(orgWrite.ok, true, orgWrite.error);
+  assert.equal(orgWrite.result.moves.length, 2);
+  const summary = send('get_summary').result;
+  const moved = summary.devices.find(d => d.name === 'R1');
+  assert.equal(moved.position.x, 60);
+  assert.equal(moved.position.y, 20);
+  const organized = send('validate_layout', {}).result;
+  assert.equal(organized.counts.diagonals, 0);
+  assert.equal(organized.counts.componentOverlaps, 0);
+  assert.equal(organized.ok, true);
+  const wireA = summary.wires.find(w => w.id === ids[0]);
+  assert.equal(wireA.points.at(-1).x, 65);
+  assert.equal(wireA.points.at(-1).y, 50);
+  assert.ok(isOrthogonal(wireA.points));
+  assert.deepEqual(log, ['start', 'publish']);
+  assert.equal(circuit.wires.toArray().length, 2);
 });

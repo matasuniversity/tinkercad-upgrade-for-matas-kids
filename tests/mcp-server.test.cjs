@@ -91,9 +91,19 @@ test('MCP server stdio initialize, tools/list, and tools/call', async () => {
 
     const list = await rpc(2, 'tools/list', {});
     assert.equal(list.result.tools.length, TOOLS.length);
-    for (const tool of ['simulation', 'list_projects', 'get_blocks', 'edit_blocks', 'block_catalog']) {
+    for (const tool of ['simulation', 'list_projects', 'get_blocks', 'edit_blocks', 'block_catalog',
+      'route_wire', 'autoroute', 'organize_layout', 'validate_layout']) {
       assert.ok(list.result.tools.some(t => t.name === 'circuits_' + tool));
     }
+    const autoroute = list.result.tools.find(t => t.name === 'circuits_autoroute');
+    assert.equal(autoroute.inputSchema.properties.spacing.default, 5);
+    assert.equal(autoroute.inputSchema.properties.preview.type, 'boolean');
+    assert.ok(autoroute.inputSchema.properties.recolor);
+    const addWire = list.result.tools.find(t => t.name === 'circuits_add_wire');
+    assert.equal(addWire.inputSchema.properties.route.default, true);
+    assert.match(addWire.inputSchema.properties.color.description, /pin role/);
+    assert.match(init.result.instructions, /circuits_autoroute/);
+    assert.match(init.result.instructions, /organize_layout only when/i);
 
     const status = await rpc(3, 'tools/call', { name: 'circuits_status', arguments: {} });
     assert.equal(status.result.isError, undefined);

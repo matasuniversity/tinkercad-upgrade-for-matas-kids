@@ -77,7 +77,7 @@ class SharedBridge {
         });
       });
       req.on('error', reject);
-      req.setTimeout(input ? 24000 : 500, () => req.destroy(new Error('Local MCP timeout')));
+      req.setTimeout(input ? 30000 : 500, () => req.destroy(new Error('Local MCP timeout')));
       req.end(JSON.stringify(input));
     });
   }

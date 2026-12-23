@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tinkercad Upgrade for Matas Kids",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Українська локалізація Tinkercad та MCP-міст для Circuits (MATAS Kids).",
   "permissions": ["webNavigation", "alarms"],
   "host_permissions": ["http://127.0.0.1/*", "https://www.tinkercad.com/*", "https://editor.tinkercad.com/*", "https://tinkercad.com/*"],
@@ -21,7 +21,7 @@
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true,
-      "js": ["circuits-bridge.js"]
+      "js": ["routing.js", "circuits-bridge.js"]
     },
     {
       "matches": ["https://www.tinkercad.com/*", "https://editor.tinkercad.com/*", "https://tinkercad.com/*"],

@@ -5,7 +5,32 @@ const target = {
   device: {type: 'string', description: 'Board ID from circuits_list_projects. Optional for a single board.'},
 };
 
+const layoutOptions = {
+  tabId: target.tabId,
+  spacing: {type:'number',minimum:3,maximum:30,default:5,description:'Preferred wire pitch in editor units.'},
+  preview: {type:'boolean',description:'Calculate proposed changes and metrics without modifying the design.'},
+};
 const TOOLS = [
+  ...['autoroute','organize_layout'].map(command=>({
+    name:'circuits_'+command,
+    description:command==='autoroute'
+      ? 'Tidy all editable wires after building a circuit. Preserve connections, positions and existing colors by default.'
+      : 'Move free-standing components into a spaced grid and reroute. Use only when rearrangement is requested. Preview first.',
+    inputSchema:{type:'object',properties:{...layoutOptions,recolor:{type:'boolean',description:'Reassign colors by pin role.'}}}
+  })),
+  {
+    name:'circuits_validate_layout',
+    description:'Check layout for diagonals, crossings, overlaps, tight spacing and obstructions. Does not check electrical correctness.',
+    inputSchema:{type:'object',properties:{tabId:target.tabId,spacing:layoutOptions.spacing}}
+  },
+  {
+    name:'circuits_route_wire',
+    description:'Reroute one wire by ID. Omit bends, or pass an empty array, for automatic routing; or specify intermediate points in breadboard coordinates.',
+    inputSchema:{type:'object',required:['wireId'],properties:{
+      ...layoutOptions,wireId:{type:'string'},color:{type:'string'},
+      bends:{type:'array',maxItems:256,items:{type:'object',required:['x','y'],properties:{x:{type:'number'},y:{type:'number'}}}}
+    }}
+  },
   {
     name: 'circuits_list_projects',
     description: 'Start here. Discover open Circuits editors, tab IDs, boards, simulation states and tabs needing reload.',
@@ -128,7 +153,7 @@ const TOOLS = [
   },
   {
     name: 'circuits_add_wire',
-    description: 'Create a wire connecting two component terminals.',
+    description: 'Create a wire connecting two component terminals. Routes it with right angles and colors it by pin role (5V red, GND black, 3.3V orange, signals green, analog yellow, buses blue) unless overridden.',
     inputSchema: {
       type: 'object',
       required: ['from', 'to'],
@@ -149,7 +174,8 @@ const TOOLS = [
             terminal: { type: 'string', description: 'Target terminal name, ID, spid, or bbid.' },
           },
         },
-        color: { type: 'string', description: 'Optional wire color (default "green").' },
+        route: {type:'boolean',default:true,description:'Automatically use right angles and avoid components.'},
+        color: { type: 'string', description: 'Optional color override. Defaults to pin role.' },
         tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
       },
     },
@@ -206,6 +232,10 @@ const TOOL_TO_COMMAND = {
   circuits_add_component: 'add_component',
   circuits_update_component: 'update_component',
   circuits_remove_component: 'remove_component',
+  circuits_route_wire: 'route_wire',
+  circuits_autoroute: 'autoroute',
+  circuits_organize_layout: 'organize_layout',
+  circuits_validate_layout: 'validate_layout',
   circuits_add_wire: 'add_wire',
   circuits_remove_wire: 'remove_wire',
   circuits_simulation: 'simulation',

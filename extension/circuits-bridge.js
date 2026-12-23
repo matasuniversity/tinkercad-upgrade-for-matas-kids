@@ -285,6 +285,7 @@
       typeId: desc.id ?? devDesc.id ?? null,
       typeName: devDesc.name ?? desc.name ?? null,
       position: getDevicePosition(device),
+      box: callOrVal(device,'breadboard')?.getBoundingBox?.(),
       properties: readProperties(device),
     };
     if (includeDetails) {
@@ -307,7 +308,7 @@
     for (const dev of toArray(circuit?.devices)) {
       const sub = getSubdevice(dev);
       for (const t of mapValuesToArray(dev?.terminals || sub?.terminals)) {
-        if (t === terminal || (termId && callOrVal(t, 'id') === termId)) {
+        if (t === terminal || (!terminal.parent && termId && callOrVal(t, 'id') === termId)) {
           const tName = terminalName(t);
           return {
             deviceId: objectId(dev),
@@ -331,6 +332,9 @@
     const end = typeof wire.end === 'function' ? wire.end() : wire.end;
     return {
       id: objectId(wire),
+      points: wirePoints(wire),
+      fixed: !!callOrVal(wire,'insert') || !wire.objects?.size || wire.objects.size() < 2 ||
+        !!wire.objects.get(1).isStartOffset?.() || !!wire.objects.get(wire.objects.size()-2).isEndOffset?.(),
       color: callOrVal(wire, 'color') || null,
       insert: callOrVal(wire, 'insert') ?? null,
       from: findTerminalOwner(circuit, begin),
@@ -583,6 +587,61 @@
     }
   }
 
+  const router = window.matasRouting;
+  delete window.matasRouting;
+
+  function wirePoints(w) {
+    const points = [];
+    for (let i = 0; i < (w.objects?.size?.() || 0); i++) {
+      const p = w.objects.get(i).endpoint();
+      points.push({x:p.x, y:p.y});
+    }
+    return points;
+  }
+
+  function writePath(w, points) {
+    if (!Array.isArray(points) || points.length > 256 ||
+        points.some(p => !Number.isFinite(p?.x) || !Number.isFinite(p?.y))) throw Error('Invalid bends');
+    const path = w.objects;
+    const Point = path.get(0).endpoint().constructor;
+    for (let i = path.size()-2; i > 0; i--) path.remove(i);
+    points.forEach(({x,y}, i) => w.addPoint(new Point(x,y), i+1));
+  }
+
+  function layout({wireId, bends, color, recolor=false, preview=false, spacing=5, organize=false} = {}) {
+    const circuit = requireCircuit();
+    if (!preview && getSimulationState()) throw Error('Stop simulation before routing');
+    const native = toArray(circuit.wires);
+    const devices = toArray(circuit.devices);
+    const snapshot = () => ({
+      devices:devices.map(d => serializeDevice(d)),
+      wires:native.map(w => serializeWire(circuit,w))
+    });
+    const model = snapshot();
+    const target = model.wires.find(w => w.id === wireId);
+    if (wireId != null && (!target || target.fixed)) throw Error('Unknown or fixed wire');
+    const moves = organize ? router.organize(model, spacing) : [];
+    if (!preview) for (const {id,x,y} of moves) {
+      if (!setDevicePosition(findDevice(circuit,id),x,y)) throw Error('Cannot move '+id);
+    }
+    if (recolor) for (const w of model.wires) if (!w.fixed) w.color=router.color(w.from,w.to);
+    const changed = [];
+    router.route(model, spacing, wireId, bends);
+    for (const w of model.wires) {
+      if (w.fixed || (wireId != null && w !== target)) continue;
+      const old = native.find(n => objectId(n) === w.id);
+      const next = color || (recolor ? router.color(w.from,w.to) : w.color);
+      if (JSON.stringify(w.points) === JSON.stringify(wirePoints(old)) && next === callOrVal(old,'color')) continue;
+      changed.push(w.id);
+      if (!preview) {
+        writePath(old,w.points.slice(1,-1));
+        if (next !== callOrVal(old,'color')) old.color(next);
+      }
+      w.color = next;
+    }
+    return {preview,changed,moves, ...router.validate(model, spacing)};
+  }
+
   // ---- Command handlers ----
 
   const handlers = {
@@ -742,7 +801,14 @@
       return { removed: true, id, name };
     },
 
-    add_wire({ from, to, color = 'green' }) {
+    validate_layout({spacing=5}) { return router.validate(handlers.get_summary(),spacing); },
+    autoroute({preview,spacing,recolor}) { return layout({preview,spacing,recolor}); },
+    organize_layout({preview,spacing,recolor}) { return layout({preview,spacing,recolor,organize:true}); },
+    route_wire({wireId,bends,color,spacing,preview}) {
+      if (!wireId) throw Error('wireId required');
+      return layout({wireId,bends,color,spacing,preview});
+    },
+    add_wire({ from, to, color, route=true }) {
       const circuit = requireCircuit();
       const WireCtor = typeof window !== 'undefined' ? window.Circuits?.BendableWireData : null;
       if (typeof WireCtor !== 'function') {
@@ -756,11 +822,22 @@
       if (!fromTerm) throw new Error(`Source terminal not found: ${from?.terminal}`);
       const toTerm = findTerminal(toDev, to?.terminal);
       if (!toTerm) throw new Error(`Target terminal not found: ${to?.terminal}`);
+      if (route && getSimulationState()) throw Error('Stop simulation before routing');
+      color ||= router.color(findTerminalOwner(circuit,fromTerm),findTerminalOwner(circuit,toTerm));
       const wire = new WireCtor(getRoot(), fromTerm, toTerm, { color });
       if (circuit.wires && typeof circuit.wires.add === 'function') {
         circuit.wires.add(wire);
       }
       if (typeof wire.updateNets === 'function') wire.updateNets();
+      if (route && !serializeWire(circuit,wire).fixed) {
+        try {
+          layout({wireId:objectId(wire)});
+        } catch (error) {
+          if (typeof wire.remove === 'function') wire.remove();
+          if (circuit.wires && typeof circuit.wires.remove === 'function') circuit.wires.remove(wire);
+          throw error;
+        }
+      }
       return serializeWire(circuit, wire);
     },
 
@@ -822,11 +899,11 @@
     },
   };
 
-  const edits = new Set(['add_component', 'update_component', 'remove_component', 'add_wire', 'remove_wire']);
+  const edits = new Set(['add_component', 'update_component', 'remove_component', 'add_wire', 'remove_wire', 'route_wire', 'autoroute', 'organize_layout']);
 
   function execute(command, handler, params) {
     const root = getRoot();
-    if (!edits.has(command) || !root?.rec || !root.stopRec || !root.cancelRec) return handler(params);
+    if (!edits.has(command) || params?.preview === true || !root?.rec || !root.stopRec || !root.cancelRec) return handler(params);
     if (root.recordDepth) throw new Error('Finish the current edit before running an MCP command.');
     // Tinkercad publishes the recorded changes to the shared project only on stopRec.
     root.rec();
