@@ -121,6 +121,7 @@ function createMockCircuitEnv() {
   };
 
   const context = vm.createContext({
+    crypto: require('node:crypto'),
     location: { href: 'https://www.tinkercad.com/things/test-circuit/editel' },
     document: {
       title: 'Test Circuit - Tinkercad',
@@ -380,4 +381,21 @@ test('MCP edits are recorded, published once, and cancelled on failure', () => {
   root.recordDepth = 1;
   assert.equal(send('remove_component', {device:'R1'}).ok, false);
   assert.deepEqual(log, ['start', 'publish', 'start', 'cancel']);
+});
+
+test('program discovery, board selection and stale-write protection', () => {
+  const {send, circuit} = createMockCircuitEnv();
+  const [a,b] = circuit.devices.toArray();
+  a.getCodeId = () => 995;
+  a.setCode('blink();//BLOCK_CODE_XML:<xml/>');
+  const program = send('get_blocks').result;
+  assert.equal(program.xml, '<xml/>');
+  assert.equal(program.code, 'blink();');
+  assert.equal(send('status').result.boards[0].id, program.device);
+  a.setCode('changed();');
+  assert.match(send('edit_blocks', {revision: program.revision, xml: '<xml/>'}).error, /changed/);
+  assert.equal(send('get_blocks').result.xml, null);
+  b.getCodeId = () => 995;
+  assert.equal(send('get_blocks').ok, false);
+  assert.equal(send('get_blocks', {device: program.device}).result.code, 'changed();');
 });

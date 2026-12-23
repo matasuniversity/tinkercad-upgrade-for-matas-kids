@@ -1,6 +1,40 @@
 'use strict';
 
+const target = {
+  tabId: {type: 'integer', description: 'Tab from circuits_list_projects.'},
+  device: {type: 'string', description: 'Board ID from circuits_list_projects. Optional for a single board.'},
+};
+
 const TOOLS = [
+  {
+    name: 'circuits_list_projects',
+    description: 'Start here. Discover open Circuits editors, tab IDs, boards, simulation states and tabs needing reload.',
+    inputSchema: {type: 'object', properties: {}},
+  },
+  {
+    name: 'circuits_get_blocks',
+    description: 'Read Blockly XML, IDs, field names, revision and generated source. Text-only programs are returned without XML.',
+    inputSchema: {type: 'object', properties: target},
+  },
+  {
+    name: 'circuits_block_catalog',
+    description: 'Search native Blockly toolbox templates by type or category for the selected board.',
+    inputSchema: {type: 'object', properties: {...target, query: {type: 'string'}}},
+  },
+  {
+    name: 'circuits_edit_blocks',
+    description: 'Edit native Blockly. Supply either full xml or ordered operations. set changes a field. insert/move attaches after target or into its named statement/input (slot). remove preserves successors. Replace XML for arbitrary variables, loops and nesting. Stop simulation first.',
+    inputSchema: {type: 'object', required: ['revision'], properties: {
+      ...target, revision: {type: 'string', description: 'From circuits_get_blocks.'},
+      xml: {type: 'string', description: 'Complete Blockly <xml> document. Use IDs for blocks referenced by later edits.'},
+      operations: {type: 'array', minItems: 1, items: {type: 'object', required: ['op'], properties: {
+        op: {enum: ['set', 'insert', 'move', 'remove']}, id: {type: 'string'},
+        field: {type: 'string'}, value: {type: 'string'}, target: {type: 'string'},
+        slot: {type: 'string'}, xml: {type: 'string', description: 'One block element for insert.'},
+      }}},
+      preview: {type: 'boolean', description: 'Generate code and restore the previous workspace without saving.'},
+    }},
+  },
   {
     name: 'circuits_status',
     description: 'Check connection status to the open Tinkercad Circuits tab, simulation state, and component/wire counts.',
@@ -161,6 +195,10 @@ const TOOLS = [
 ];
 
 const TOOL_TO_COMMAND = {
+  circuits_list_projects: 'list_projects',
+  circuits_get_blocks: 'get_blocks',
+  circuits_block_catalog: 'block_catalog',
+  circuits_edit_blocks: 'edit_blocks',
   circuits_status: 'status',
   circuits_get_summary: 'get_summary',
   circuits_get_device: 'get_device',
@@ -179,7 +217,10 @@ async function callTool(bridge, name, args = {}) {
   if (!command) {
     throw new Error(`Unknown tool: ${name}`);
   }
-  if (name === 'circuits_status' && !bridge.isConnected()) {
+  if (command === 'list_projects' && !bridge.isConnected()) {
+    for (let i = 0; i < 60 && !bridge.isConnected(); i++) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  if ((command === 'list_projects' || name === 'circuits_status') && !bridge.isConnected()) {
     return {
       extensionConnected: false,
       message: 'Chrome extension is not connected to ws://127.0.0.1:47321/ws. Load the extension and open Tinkercad Circuits.',

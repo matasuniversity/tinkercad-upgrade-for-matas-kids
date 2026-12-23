@@ -7,6 +7,7 @@ const {execFileSync} = require('node:child_process');
 
 test('worker targets only the ready Circuits document and respects explicit tab IDs', async () => {
   const calls = [];
+  let bothReady = false;
   const event = {addListener() {}};
   const url = 'https://www.tinkercad.com/';
   const tabs = {
@@ -14,7 +15,7 @@ test('worker targets only the ready Circuits document and respects explicit tab 
     query: async () => [{id: 1, active: true}, {id: 2}],
     sendMessage: async (id, {command}, {documentId}) => {
       calls.push([id, documentId, command]);
-      return {ok: true, result: {ready: documentId === 'editor'}};
+      return {ok: true, result: {ready: documentId === 'editor' || (bothReady && documentId === 'dashboard')}};
     },
   };
   let socket;
@@ -38,6 +39,9 @@ test('worker targets only the ready Circuits document and respects explicit tab 
   assert.deepEqual(calls.filter(c => c[2] === 'add_wire'), [[2, 'editor', 'add_wire']]);
   await run({tabId: 1});
   assert.equal(socket.last.ok, false);
+  bothReady = true;
+  await socket.message({data: JSON.stringify({id: 'list', command: 'list_projects'})});
+  assert.deepEqual(socket.last.result.projects.map(p => p.tabId), [1,2]);
   assert.equal(calls.filter(c => c[2] === 'add_wire').length, 1);
 });
 

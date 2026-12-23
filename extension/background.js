@@ -3,7 +3,7 @@
 
   const WS_URL = 'ws://127.0.0.1:47321/ws';
   const RECONNECT_MIN_MS = 1500;
-  const RECONNECT_MAX_MS = 15000;
+  const RECONNECT_MAX_MS = 4000;
   const KEEPALIVE_MS = 20000;
   const TINKERCAD_PATTERNS = [
     'https://www.tinkercad.com/*',
@@ -47,7 +47,17 @@
         const status = await send('status', {}).catch(() => null);
         if (status?.ok && status.result?.ready) ready.push({tab, send, status});
       }
-      if (tab.active && ready.length) break;
+      if (command !== 'list_projects' && tab.active && ready.length) break;
+    }
+    if (command === 'list_projects') {
+      const projects = ready.map(({tab, status}) => ({
+        tabId: tab.id, title: tab.title, url: tab.url?.split('?')[0], active: tab.active,
+        deviceCount: status.result.deviceCount, wireCount: status.result.wireCount,
+        simulating: status.result.simulating, boards: status.result.boards,
+      }));
+      return {extensionConnected: true, projects,
+        reloadTabs: candidates.filter(t => /\/(editel|embed)(?:[/?]|$)/.test(t.url) &&
+          !projects.some(p => p.tabId === t.id)).map(t => ({tabId: t.id, title: t.title}))};
     }
     if (!ready.length) {
       if (command === 'status') return {extensionConnected: true, data: {ready: false},

@@ -421,15 +421,189 @@
     }
   }
 
+  const marker = '//BLOCK_CODE_XML:';
+  const revisions = new WeakMap();
+
+  function boards() {
+    return toArray(getCircuit()?.devices).filter(d => d.getCodeId?.() != null);
+  }
+
+  function board(ref) {
+    const choices = boards();
+    const dev = ref ? findDevice(requireCircuit(), ref) : choices.length === 1 && choices[0];
+    if (!dev || !choices.includes(dev)) throw new Error('Specify a programmable board ID from circuits_list_projects.');
+    return dev;
+  }
+
+  function readBlocks(dev) {
+    const raw = dev.getCode() || '';
+    const at = raw.lastIndexOf(marker);
+    if (revisions.get(dev)?.raw !== raw) revisions.set(dev, {raw, revision: crypto.randomUUID()});
+    return {device: objectId(dev), revision: revisions.get(dev).revision,
+      xml: at < 0 ? null : raw.slice(at + marker.length), code: at < 0 ? raw : raw.slice(0, at)};
+  }
+
+  function editorFor(dev) {
+    const panel = (state.app?.circuitEditor || state.editor)?.codePanel;
+    if (!panel?.blockEditor?.workspace || !window.Blockly) throw new Error('Blockly is not ready. Open Code and retry.');
+    if (panel.textEditor.activeDevice !== dev) panel.switchProgrammableComponent(dev, true);
+    if (panel.textEditor.activeDevice !== dev) throw new Error('Could not select requested board.');
+    return panel;
+  }
+
+  function parseXml(xml, tag) {
+    if (typeof xml !== 'string' || xml.length > 500000 || /<!DOCTYPE|<\?/i.test(xml)) throw new Error('Invalid Blockly XML.');
+    const root = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
+    if (root.localName !== tag || root.querySelector('parsererror')) throw new Error('Expected <' + tag + '> XML.');
+    return root;
+  }
+
+  const serializeXml = node => new XMLSerializer().serializeToString(node);
+  const child = (node, tag) => Array.from(node.children).find(e => e.localName === tag);
+
+  function patchBlocks(root, operations) {
+    const find = id => {
+      const el = Array.from(root.querySelectorAll('block,shadow')).find(e => id && e.id === id);
+      if (!el) throw new Error('Unknown block: ' + id);
+      return el;
+    };
+    for (const op of operations) {
+      const node = op.op === 'insert' ? parseXml(op.xml, 'block') : find(op.id);
+      if (op.op === 'set') {
+        const field = Array.from(node.children).find(f => f.localName === 'field' && f.getAttribute('name') === op.field);
+        if (!field || typeof op.value !== 'string') throw new Error('Expected an existing field and a string value.');
+        field.textContent = op.value;
+        continue;
+      }
+      if (op.op === 'remove' || op.op === 'move') {
+        const parent = node.parentElement;
+        const next = child(node, 'next');
+        if (next?.firstElementChild) node.replaceWith(next.firstElementChild);
+        else node.remove();
+        next?.remove();
+        if (!parent.children.length && parent !== root) parent.remove();
+        if (op.op === 'remove') continue;
+      } else if (op.op !== 'insert') throw new Error('Unsupported block operation.');
+      const target = find(op.target);
+      let slot = op.slot ? Array.from(target.children).find(e => ['statement','value'].includes(e.localName)
+        && e.getAttribute('name') === op.slot) : child(target, 'next');
+      if (!slot) {
+        slot = root.ownerDocument.createElementNS(root.namespaceURI, op.slot ? 'statement' : 'next');
+        if (op.slot) slot.setAttribute('name', op.slot);
+        target.append(slot);
+      }
+      const successor = child(slot, 'block');
+      if (successor) {
+        if (slot.localName === 'value') throw new Error('Remove the previous value block first.');
+        let tail = node;
+        while (child(tail, 'next')?.firstElementChild) tail = child(tail, 'next').firstElementChild;
+        const next = root.ownerDocument.createElementNS(root.namespaceURI, 'next');
+        next.append(successor);
+        tail.append(next);
+      }
+      slot.append(node);
+    }
+  }
+
+  function validateBlocks(root, B) {
+    const ids = new Set();
+    for (const el of [root, ...root.querySelectorAll('*')]) {
+      if (!/^(xml|variables|variable|block|shadow|field|value|statement|next|mutation|arg|comment|data)$/.test(el.localName)
+        || el.prefix || Array.from(el.attributes).some(a => /^(on|style|href|src)/i.test(a.name))) {
+        throw new Error('Invalid Blockly element: ' + el.nodeName);
+      }
+      if (!['block', 'shadow'].includes(el.localName)) continue;
+      const type = el.getAttribute('type');
+      if (!Object.hasOwn(B.Blocks, type)) throw new Error('Unknown Blockly type: ' + type);
+      if (el.id && ids.has(el.id)) throw new Error('Duplicate block ID: ' + el.id);
+      if (el.id) ids.add(el.id);
+    }
+    return ids;
+  }
+
+  function editBlocks({device, revision, xml, operations, preview = false}) {
+    const dev = board(device);
+    const previous = readBlocks(dev);
+    if (previous.revision !== revision) throw new Error('Program changed. Read blocks again.');
+    if (getSimulationState()) throw new Error('Stop simulation before editing blocks.');
+    if ((xml != null) === (operations != null) || (operations != null && (!Array.isArray(operations) || !operations.length))) {
+      throw new Error('Provide either complete XML or a nonempty array of operations.');
+    }
+    if (!previous.xml && !xml) throw new Error('Text-only program requires full replacement XML.');
+    const root = parseXml(xml ?? previous.xml, 'xml');
+    if (operations) patchBlocks(root, operations);
+    const panel = editorFor(dev);
+    const B = window.Blockly;
+    const ids = validateBlocks(root, B);
+    if (!root.querySelector('block')) throw new Error('A program needs at least one block.');
+    const blocks = panel.blockEditor;
+    const workspace = blocks.workspace;
+    const editor = panel.textEditor;
+    if (panel.readOnly || editor.readOnly || dev.isShareJSCodePathReady?.() === false) {
+      throw new Error('Board is read-only or not yet synchronized.');
+    }
+    const generator = editor.isActiveDeviceMicrobit() ? B.Microbit : B.Arduino;
+    const saved = B.Xml.workspaceToDom(workspace);
+    let committed = false;
+    B.Events.disable();
+    try {
+      workspace.clear();
+      B.Xml.domToWorkspace(B.Xml.textToDom(serializeXml(root)), workspace);
+      for (const id of ids) if (!workspace.getBlockById(id)) throw new Error('Lost block: ' + id);
+      // Some Blockly versions accept arbitrary strings from XML even for dropdowns.
+      for (const block of workspace.getAllBlocks(false)) {
+        for (const input of block.inputList) for (const field of input.fieldRow) {
+          if (!field.name || !field.getOptions || (B.FieldVariable && field instanceof B.FieldVariable)) continue;
+          const options = field.getOptions();
+          if (options?.length && !options.some(pair => String(pair[1]) === String(field.getValue()))) {
+            throw new Error('Invalid dropdown value for ' + block.type + '.' + field.name);
+          }
+        }
+      }
+      for (const op of operations || []) {
+        if (op.op === 'set' && String(workspace.getBlockById(op.id)?.getFieldValue(op.field)) !== op.value) {
+          throw new Error('Blockly rejected the field value.');
+        }
+      }
+      const code = generator.workspaceToCode(workspace);
+      if (typeof code !== 'string' || code.includes(marker)) throw new Error('Invalid generated program.');
+      const normalized = serializeXml(B.Xml.workspaceToDom(workspace));
+      if (preview) return {preview: true, code, xml: normalized, revision};
+      if (!panel.blockEditorActive) panel.setMode(panel.modeEnum.BLOCKS);
+      editor.setCode(code, normalized);
+      committed = true;
+      return readBlocks(dev);
+    } finally {
+      try {
+        if (!committed) {
+          workspace.clear();
+          B.Xml.domToWorkspace(saved, workspace);
+        }
+      } finally { B.Events.enable(); }
+    }
+  }
+
   // ---- Command handlers ----
 
   const handlers = {
+    get_blocks({device}) { return readBlocks(board(device)); },
+    edit_blocks: editBlocks,
+    block_catalog({device, query = ''}) {
+      const panel = editorFor(board(device));
+      const toolbox = parseXml(panel.blockEditor.toolbox(panel.textEditor.isActiveDeviceMicrobit()), 'xml');
+      return Array.from(toolbox.querySelectorAll('category > block')).map(el => ({
+        category: el.parentElement.getAttribute('name'), type: el.getAttribute('type'), xml: serializeXml(el),
+      })).filter(item => (item.category + ' ' + item.type).toLowerCase().includes(query.toLowerCase()));
+    },
+
     status() {
       const circuit = getCircuit();
       const devices = circuit ? toArray(circuit.devices) : [];
       const wires = circuit ? toArray(circuit.wires) : [];
       return {
         ready: Boolean(circuit),
+        boards: boards().map(d => ({id: objectId(d), name: callOrVal(d, 'name'),
+          type: d.getDescription()?.device?.name, blocks: !!d.getCode()?.includes(marker)})),
         url: typeof location !== 'undefined' ? location.href : null,
         title: typeof document !== 'undefined' ? document.title : null,
         simulating: getSimulationState(),

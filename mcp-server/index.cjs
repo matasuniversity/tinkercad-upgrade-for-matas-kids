@@ -37,6 +37,7 @@ function createDispatcher(bridge) {
           protocolVersion: params?.protocolVersion || DEFAULT_PROTOCOL,
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
+          instructions: 'Start with circuits_list_projects. Use the chosen tabId for every call and the board ID as device. Stop simulation before editing. Read blocks and their revision, edit, then verify by reading again.',
         });
         return;
       }
