@@ -183,10 +183,10 @@
     const out = {};
     const props = device?.properties;
     if (!props) return out;
-    const put = (val, key) => {
+    const put = (key, val) => {
       const k = key ?? val?.id ?? val?.name;
       if (k === undefined) return;
-      out[k] = val && typeof val === 'object' ? {
+      out[String(k)] = val && typeof val === 'object' ? {
         id: val.id,
         name: val.name,
         value: val.value ?? val.val,
@@ -194,9 +194,16 @@
       } : val;
     };
     if (typeof props.forEach === 'function') {
-      props.forEach((v, k) => put(v, k));
+      // Tinkercad HashMap.forEach passes (key, value); JS Map passes (value, key).
+      props.forEach((a, b) => {
+        if (typeof a === 'object' && a !== null && (typeof b === 'string' || typeof b === 'number')) {
+          put(b, a);
+        } else {
+          put(a, b);
+        }
+      });
     } else if (typeof props === 'object') {
-      for (const [k, v] of Object.entries(props)) put(v, k);
+      for (const [k, v] of Object.entries(props)) put(k, v);
     }
     return out;
   }
@@ -208,11 +215,31 @@
     return null;
   }
 
+  function mapValuesToArray(collection) {
+    if (!collection) return [];
+    if (Array.isArray(collection)) return collection;
+    if (typeof collection.toArray === 'function') return collection.toArray();
+    const out = [];
+    if (typeof collection.forEach === 'function') {
+      collection.forEach((a, b) => {
+        // Tinkercad HashMap.forEach passes (key, value); HashSet passes (value, value/index).
+        if ((typeof a === 'string' || typeof a === 'number') && b && typeof b === 'object') {
+          out.push(b);
+        } else {
+          out.push(a);
+        }
+      });
+      return out;
+    }
+    if (typeof collection[Symbol.iterator] === 'function') return Array.from(collection);
+    return out;
+  }
+
   function getDeviceTerminals(device) {
     const sub = getSubdevice(device);
-    const terms = toArray(sub?.terminals || device?.terminals);
+    const terms = mapValuesToArray(device?.terminals || sub?.terminals);
     return terms.map((t) => ({
-      id: callOrVal(t, 'id'),
+      id: callOrVal(t, 'id') ?? callOrVal(t, 'bbid') ?? callOrVal(t, 'spid'),
       name: (typeof device.getTerminalName === 'function' ? device.getTerminalName(t) : null)
         || callOrVal(t, 'name')
         || callOrVal(t, 'bbid')
@@ -226,12 +253,14 @@
   function getDevicePosition(device) {
     const bb = typeof device?.breadboard === 'function' ? device.breadboard() : device?.breadboard;
     if (!bb) return null;
-    const pos = callOrVal(bb, 'position') || bb.pos || null;
-    const rotate = callOrVal(bb, 'rotate');
+    const pos = callOrVal(bb, 'pos') || callOrVal(bb, 'position') || null;
+    const angle = typeof bb.getAngle === 'function'
+      ? bb.getAngle()
+      : (typeof bb.angle === 'function' ? bb.angle() : callOrVal(bb, 'rotate'));
     return {
       x: typeof pos?.x === 'number' ? pos.x : null,
       y: typeof pos?.y === 'number' ? pos.y : null,
-      rotation: typeof rotate === 'number' ? rotate : null,
+      rotation: typeof angle === 'number' ? angle : null,
     };
   }
 
@@ -265,7 +294,7 @@
     const termId = callOrVal(terminal, 'id');
     for (const dev of toArray(circuit?.devices)) {
       const sub = getSubdevice(dev);
-      for (const t of toArray(sub?.terminals || dev?.terminals)) {
+      for (const t of mapValuesToArray(dev?.terminals || sub?.terminals)) {
         if (t === terminal || (termId && callOrVal(t, 'id') === termId)) {
           const tName = (typeof dev.getTerminalName === 'function' ? dev.getTerminalName(t) : null)
             || callOrVal(t, 'name')
@@ -322,7 +351,7 @@
   function findTerminal(device, terminalRef) {
     if (!device || !terminalRef) return null;
     const sub = getSubdevice(device);
-    const terms = toArray(sub?.terminals || device?.terminals);
+    const terms = mapValuesToArray(device?.terminals || sub?.terminals);
     const target = String(terminalRef).toLowerCase();
     for (const t of terms) {
       const name = String((typeof device.getTerminalName === 'function' ? device.getTerminalName(t) : '') || callOrVal(t, 'name') || '');
@@ -350,11 +379,16 @@
     const bb = typeof device.breadboard === 'function' ? device.breadboard() : device.breadboard;
     if (!bb) return false;
     if (typeof x === 'number' || typeof y === 'number') {
-      const cur = callOrVal(bb, 'position') || bb.pos || { x: 0, y: 0 };
-      const nx = typeof x === 'number' ? x : cur.x;
-      const ny = typeof y === 'number' ? y : cur.y;
-      if (typeof bb.position === 'function') {
-        bb.position({ x: nx, y: ny });
+      const cur = callOrVal(bb, 'pos') || callOrVal(bb, 'position') || { x: 0, y: 0 };
+      const nx = typeof x === 'number' ? x : (typeof cur?.x === 'number' ? cur.x : 0);
+      const ny = typeof y === 'number' ? y : (typeof cur?.y === 'number' ? cur.y : 0);
+      const next = (cur && typeof cur === 'object' && typeof cur.constructor === 'function' && cur.constructor !== Object)
+        ? new cur.constructor(nx, ny)
+        : { x: nx, y: ny };
+      if (typeof bb.pos === 'function') {
+        bb.pos(next);
+      } else if (typeof bb.position === 'function') {
+        bb.position(next);
       } else if (cur && typeof cur === 'object') {
         if (typeof x === 'number') cur.x = nx;
         if (typeof y === 'number') cur.y = ny;
@@ -362,7 +396,8 @@
       }
     }
     if (typeof rotation === 'number') {
-      if (typeof bb.rotate === 'function') bb.rotate(rotation);
+      if (typeof bb.setAngle === 'function') bb.setAngle(rotation);
+      else if (typeof bb.rotate === 'function') bb.rotate(rotation);
       else bb.rotate = rotation;
     }
     return true;
@@ -419,11 +454,35 @@
     },
 
     list_catalog({ query = '', limit = 40 } = {}) {
-      const components = typeof window !== 'undefined' ? window.Circuits?.localText?._components : null;
+      const root = getRoot();
+      const cache = root?.deviceLib?.deviceCash;
+      const localized = typeof window !== 'undefined' ? window.Circuits?.localText?._components : null;
       const q = String(query || '').trim().toLowerCase();
+      const max = Math.min(Math.max(Number(limit) || 40, 1), 200);
       const items = [];
-      if (components && typeof components === 'object') {
-        for (const [id, info] of Object.entries(components)) {
+      if (cache && typeof cache === 'object') {
+        for (const [id, entry] of Object.entries(cache)) {
+          const dev = entry?.device || entry;
+          if (!dev || typeof dev !== 'object') continue;
+          const name = String(dev.name || '');
+          const base = String(dev.base || '');
+          const desc = String(dev.description || '');
+          const locName = localized && localized[id]?.name ? String(localized[id].name) : '';
+          const haystack = `${id} ${name} ${base} ${desc} ${locName}`.toLowerCase();
+          if (q && !haystack.includes(q)) continue;
+          items.push({
+            id: String(id),
+            name: locName || name,
+            englishName: name,
+            base: base || undefined,
+            description: desc || undefined,
+          });
+          if (items.length >= max) break;
+        }
+        return { source: 'deviceLib', count: items.length, items };
+      }
+      if (localized && typeof localized === 'object') {
+        for (const [id, info] of Object.entries(localized)) {
           if (!info || typeof info !== 'object') continue;
           const name = String(info.name || '');
           const desc = String(info.description || '');
@@ -431,10 +490,10 @@
             continue;
           }
           items.push({ id, name, description: desc || undefined });
-          if (items.length >= Math.min(Math.max(Number(limit) || 40, 1), 200)) break;
+          if (items.length >= max) break;
         }
       }
-      return { count: items.length, items };
+      return { source: 'localText', count: items.length, items };
     },
 
     add_component({ deviceId, x, y, rotation, name, properties }) {
