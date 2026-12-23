@@ -455,7 +455,11 @@
 
     list_catalog({ query = '', limit = 40 } = {}) {
       const root = getRoot();
-      const cache = root?.deviceLib?.deviceCache || root?.deviceLib?.deviceCash;
+      const deviceLib = root?.deviceLib;
+      const cache = deviceLib?.deviceCache || deviceLib?.deviceCash;
+      if (cache && Object.keys(cache).length === 0 && typeof deviceLib?.bulkLoadBreadboardDevices === 'function') {
+        try { deviceLib.bulkLoadBreadboardDevices(); } catch { /* ignore */ }
+      }
       const localized = typeof window !== 'undefined' ? window.Circuits?.localText?._components : null;
       const q = String(query || '').trim().toLowerCase();
       const max = Math.min(Math.max(Number(limit) || 40, 1), 200);
