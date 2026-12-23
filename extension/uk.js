@@ -4328,6 +4328,8 @@ globalThis.__matasUkCatalog = {
     "Shapes Library": "Бібліотека фігур",
     "Codeblocks Shapes": "Фігури з блоків коду",
     "Scribble": "Малюнок від руки",
+    "Extrude sketch": "Витягнути ескіз",
+    "Revolve sketch": "Обернути ескіз",
     "Switch workspace": "Змінити робочий простір",
     "Play video": "Відтворити відео",
     "Pause video": "Призупинити відео",
