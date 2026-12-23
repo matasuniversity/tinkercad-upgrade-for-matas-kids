@@ -69,3 +69,46 @@ test('Circuits callable, direct labels, late language changes and component name
   assert.deepEqual(app.localText('_components')[16511], {name: 'Резистор', other: 'R1'});
   assert.equal(app.localText('Custom'), 'Custom');
 });
+
+test('Circuits translates properties and terminals without renaming circuit keys', () => {
+  const p = page();
+  p.Circuits = {};
+  p.Circuits.localText = function(key) { return this.localText[key]; };
+  const t = p.Circuits.localText;
+  t._components = {
+    sensorSoilMoistureid: {name: 'Soil Moisture Sensor'},
+    17916: {name: 'LED', properties: {color: {name: 'color', list: {Red: 'Red'}}}},
+    330000: {name: 'Hobby Gearmotor'}
+  };
+  t._terminals = {Cathode: 'Cathode', 'Input 1A': 'Input 1A', GND: 'GND'};
+  assert.equal(t._components.sensorSoilMoistureid.name, 'Датчик вологості ґрунту');
+  assert.equal(t._components[330000].name, 'Мотор-редуктор');
+  assert.deepEqual(t._components[17916].properties.color, {name:'Колір', list:{Red:'Червоний'}});
+  assert.deepEqual(t._terminals, {Cathode:'Катод', 'Input 1A':'Вхід 1A', GND:'GND'});
+});
+
+test('Blockly and nested dictionaries survive language changes', () => {
+  const p = page();
+  p.Circuits = {};
+  p.Circuits.localText = function(){};
+  const t = p.Circuits.localText;
+  t._components = {16511:{name:'Resistor'}};
+  p.Blockly = {Msg:{NEW_VARIABLE:'Create variable...', LOGIC_OPERATION_AND:'and'}};
+  t.loadLanguage = function() {
+    this._components[16511].name = 'Resistance';
+    p.Blockly.Msg.LOGIC_OPERATION_AND = 'et';
+  };
+  t.loadLanguage();
+  assert.equal(t._components[16511].name, 'Резистор');
+  assert.equal(p.Blockly.Msg.LOGIC_OPERATION_AND, 'і');
+  assert.equal(p.Blockly.Msg.NEW_VARIABLE, 'Створити змінну…');
+});
+
+test('all Circuits block sockets, shortcuts and markup stay in original order', () => {
+  const context = vm.createContext({});
+  vm.runInContext(fs.readFileSync(require.resolve('../extension/uk.js'), 'utf8'), context);
+  const {circuits} = context.__matasUkCatalog;
+  const slots = s => s.match(/%\d+|<[^>]+>/g);
+  for (const [key, value] of Object.entries(circuits)) assert.deepEqual(slots(value), slots(key), key);
+  assert.match(circuits['rotate servo on pin %1 to %2 degrees'], /сервопривод/);
+});

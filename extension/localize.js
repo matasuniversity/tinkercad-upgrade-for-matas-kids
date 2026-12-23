@@ -82,21 +82,85 @@
       }
     });
   }
-  watch(window, 'Circuits', app => {
-    if (app && typeof app === 'object') {
-      watch(app, 'localText', fn => typeof fn !== 'function' ? fn : new Proxy(fn, {
-        get(target, key, receiver) {
-          const value = Reflect.get(target, key, receiver);
-          if (typeof value === 'string' && Object.hasOwn(uk.circuits, key)) return uk.circuits[key];
-          if (key === '_components' && value) {
-            for (const [id, name] of Object.entries(uk.components)) {
-              if (typeof value[id]?.name === 'string') value[id].name = name;
-            }
-          }
-          return value;
-        }
-      }));
+  // The keys in property lists and terminal maps are also used by the
+  // simulator. Translate only the labels returned to the editor.
+  function label(key) {
+    if (typeof key !== 'string') return key;
+    if (Object.hasOwn(uk.labels, key)) return uk.labels[key];
+    const match = key.match(/^(.+?)( (?:\d+[a-zA-Z]?|[A-D]|[+-]|\d+ & \d+))$/);
+    return match && Object.hasOwn(uk.labels, match[1]) ? uk.labels[match[1]] + match[2] : key;
+  }
+
+  function translateList(list) {
+    if (!list || typeof list !== 'object') return;
+    for (const key of Object.keys(list)) {
+      const text = label(key);
+      if (text !== key && typeof list[key] === 'string') list[key] = text;
     }
+  }
+
+  function translateComponents(components) {
+    for (const [id, item] of Object.entries(components)) {
+      if (!item || typeof item !== 'object') continue;
+      if (typeof item.name === 'string' && Object.hasOwn(uk.components, id)) {
+        item.name = uk.components[id];
+      }
+      if (typeof item.description === 'string' && Object.hasOwn(uk.descriptions, id)) {
+        item.description = uk.descriptions[id];
+      }
+      translateList(item.terminals);
+      for (const [key, prop] of Object.entries(item.properties || {})) {
+        if (!prop || typeof prop !== 'object') continue;
+        const name = label(key);
+        if (typeof prop.name === 'string') prop.name = name !== key ? name : label(prop.name);
+        translateList(prop.list);
+      }
+    }
+  }
+
+  function wrapDictionary(fn) {
+    if (typeof fn !== 'function') return fn;
+    let localized = new WeakSet();
+    let messages;
+    function translateBlockly() {
+      const current = window.Blockly?.Msg;
+      if (current && current !== messages) {
+        messages = merge(current, uk.blockly);
+      }
+    }
+    return new Proxy(fn, {
+      set(target, key, value) {
+        if (key === 'loadLanguage' && typeof value === 'function') {
+          // Tinkercad synchronously merges another language pack into
+          // the existing dictionary, including its nested objects.
+          target[key] = function (...args) {
+            const result = value.apply(this, args);
+            localized = new WeakSet();
+            messages = undefined;
+            translateBlockly();
+            return result;
+          };
+          return true;
+        }
+        return Reflect.set(target, key, value);
+      },
+      get(target, key, receiver) {
+        translateBlockly();
+        const value = Reflect.get(target, key, receiver);
+        if (typeof value === 'string' && Object.hasOwn(uk.circuits, key)) return uk.circuits[key];
+        if (value && typeof value === 'object' && !localized.has(value)) {
+          if (key === '_components') translateComponents(value);
+          else if (key === '_terminals' || key === '_yesNo') translateList(value);
+          else return value;
+          localized.add(value);
+        }
+        return value;
+      }
+    });
+  }
+
+  watch(window, 'Circuits', app => {
+    if (app && typeof app === 'object') watch(app, 'localText', wrapDictionary);
     return app;
   });
 })();
