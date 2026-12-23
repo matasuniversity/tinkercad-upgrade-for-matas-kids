@@ -38,6 +38,13 @@
     return Wrapped;
   }
 
+  function hookIfObject(value, onSet) {
+    if (value && (typeof value === 'object' || typeof value === 'function')) {
+      return onSet(value);
+    }
+    return value;
+  }
+
   function wrapProperty(target, key, onSet) {
     if (!target || (typeof target !== 'object' && typeof target !== 'function')) return;
     const desc = Object.getOwnPropertyDescriptor(target, key);
@@ -52,7 +59,24 @@
       });
       return;
     }
-    if (desc && (desc.get || desc.set)) return;
+    if (desc && (desc.get || desc.set)) {
+      const prevGet = desc.get;
+      const prevSet = desc.set;
+      Object.defineProperty(target, key, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get() {
+          return prevGet ? prevGet.call(this) : undefined;
+        },
+        set(value) {
+          if (prevSet) prevSet.call(this, value);
+          const nextDesc = Object.getOwnPropertyDescriptor(this, key);
+          const current = nextDesc && Object.hasOwn(nextDesc, 'value') ? nextDesc.value : value;
+          hookIfObject(current, onSet);
+        },
+      });
+      return;
+    }
     Object.defineProperty(target, key, {
       configurable: true,
       enumerable: true,
