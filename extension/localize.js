@@ -20,7 +20,56 @@
     return data;
   }
 
+  // A few 3D controls have literal labels outside editor.json. Restrict
+  // replacements to known controls, leaving project content and inputs alone.
+  let watchingEditor = false;
+  function watchEditorLabels() {
+    if (watchingEditor || typeof document === 'undefined') return;
+    watchingEditor = true;
+    const selector = [
+      '.selection-panel-header > div', '.selection-panel-option > div',
+      '.workspace-switcher__chevron', '.video-player-button',
+      '#sidebar-item-scribble1', '.expandable-tooltip-container',
+      '.expandable-tooltip-header-title', '.expandable-tooltip-extra',
+      '.inspector-header-title'
+    ].join(',');
+    function update(el) {
+      if (el.isContentEditable) return;
+      const aria = el.getAttribute('aria-label');
+      if (Object.hasOwn(uk.editorUI, aria)) el.setAttribute('aria-label', uk.editorUI[aria]);
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.data.trim();
+        if (el.matches('.inspector-header-title')) {
+          if (/^Shapes\s*\(\d+\)$/.test(text)) node.data = node.data.replace(/^\s*Shapes\s*/, 'Фігури ');
+        } else if (Object.hasOwn(uk.editorUI, text)) {
+          node.data = node.data.replace(text, uk.editorUI[text]);
+        }
+      }
+    }
+    const observer = new MutationObserver(records => {
+      const pending = new Set();
+      for (const record of records) {
+        const parent = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        const control = parent?.closest?.(selector);
+        if (control) pending.add(control);
+        for (const node of record.addedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (node.matches(selector)) pending.add(node);
+          if (node.childElementCount) node.querySelectorAll(selector).forEach(el => pending.add(el));
+        }
+      }
+      pending.forEach(update);
+    });
+    document.querySelectorAll(selector).forEach(update);
+    observer.observe(document, {
+      subtree: true, childList: true, characterData: true,
+      attributes: true, attributeFilter: ['aria-label']
+    });
+  }
+
   function translate(raw, table) {
+    if (table === uk.editor) watchEditorLabels();
     if (typeof raw !== 'string') return merge(raw, table);
     // Angular also accepts JSON with an anti-XSSI prefix.
     const prefix = raw.match(/^\)\]\}',?\r?\n/)?.[0] || '';

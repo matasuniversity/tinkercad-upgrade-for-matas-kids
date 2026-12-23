@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tinkercad Upgrade for Matas Kids",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Українська локалізація Tinkercad, Circuits і 3D Design для MATAS Kids.",
   "content_scripts": [{
     "matches": ["https://www.tinkercad.com/*", "https://editor.tinkercad.com/*", "https://tinkercad.com/*"],

@@ -112,3 +112,35 @@ test('all Circuits block sockets, shortcuts and markup stay in original order', 
   for (const [key, value] of Object.entries(circuits)) assert.deepEqual(slots(value), slots(key), key);
   assert.match(circuits['rotate servo on pin %1 to %2 degrees'], /сервопривод/);
 });
+
+test('3D grouping shortcuts, selection counts and settings use the editor dictionary', async () => {
+  const p = page();
+  const key = 'union group <shortcut>ctrl + g</shortcut>';
+  const count = 'only the selected {count} shapes.';
+  const original = {
+    [key]: 'Union Group <shortcut>Ctrl + G</shortcut>', shapes: 'Shapes',
+    [count]: 'Only the selected {{count}} shapes.', 'workspace settings': 'Workspace settings',
+    'extrude sketch': 'Extrude sketch', 'reference image': 'Reference Image',
+    'x-workplane_lable_margin_x': 37.7, '@@locale': 'en'
+  };
+  const response = await p.fetch('https://editor.tinkercad.com/assets_v2_x/js/locales/en/editor.json', JSON.stringify(original));
+  const d = await response.json();
+  assert.equal(d[key], 'Об’єднати фігури <shortcut>Ctrl + G</shortcut>');
+  assert.equal(d.shapes + '(2)', 'Фігури(2)');
+  assert.equal(d[count].replace('{{count}}', '12'), 'Лише вибрані фігури (12).');
+  assert.equal(d['workspace settings'], 'Налаштування робочої області');
+  assert.equal(d['extrude sketch'], 'Витягнути ескіз');
+  assert.equal(d['reference image'], 'Опорне зображення');
+  assert.equal(d['x-workplane_lable_margin_x'], 37.7);
+  assert.equal(d['@@locale'], 'en');
+});
+
+test('editor commands preserve shortcut elements and key combinations', () => {
+  const p = vm.createContext({});
+  vm.runInContext(fs.readFileSync(require.resolve('../extension/uk.js'), 'utf8'), p);
+  const {editor} = p.__matasUkCatalog;
+  const shortcuts = text => text.toLowerCase().match(/<shortcut>.*?<\/shortcut>/g);
+  for (const [key, value] of Object.entries(editor)) {
+    if (key.includes('<shortcut>')) assert.deepEqual(shortcuts(value), shortcuts(key), key);
+  }
+});
