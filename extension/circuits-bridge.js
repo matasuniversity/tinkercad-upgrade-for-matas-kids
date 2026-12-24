@@ -464,6 +464,7 @@
     const at = raw.lastIndexOf(marker);
     if (revisions.get(dev)?.raw !== raw) revisions.set(dev, {raw, revision: crypto.randomUUID()});
     return {device: objectId(dev), revision: revisions.get(dev).revision,
+      mode: at < 0 ? 'text' : 'blocks',
       xml: at < 0 ? null : raw.slice(at + marker.length), code: at < 0 ? raw : raw.slice(0, at)};
   }
 
@@ -644,13 +645,13 @@
     if (!preview) for (const {id,x,y} of moves) {
       if (!setDevicePosition(findDevice(circuit,id),x,y)) throw Error('Cannot move '+id);
     }
-    if (recolor) for (const w of model.wires) if (!w.fixed) w.color=router.color(w.from,w.to);
+    if (recolor) router.recolor(model);
     const changed = [];
     router.route(model, spacing, wireId, bends);
     for (const w of model.wires) {
       if (w.fixed || (wireId != null && w !== target)) continue;
       const old = native.find(n => objectId(n) === w.id);
-      const next = color || (recolor ? router.color(w.from,w.to) : w.color);
+      const next = color || w.color;
       if (JSON.stringify(w.points) === JSON.stringify(wirePoints(old)) && next === callOrVal(old,'color')) continue;
       changed.push(w.id);
       if (!preview) {
@@ -823,7 +824,7 @@
 
     validate_layout({spacing=5}) { return router.validate(handlers.get_summary(),spacing); },
     autoroute({preview,spacing,recolor}) { return layout({preview,spacing,recolor}); },
-    organize_layout({preview,spacing,recolor}) { return layout({preview,spacing,recolor,organize:true}); },
+    organize_layout({preview,spacing,recolor=true}) { return layout({preview,spacing,recolor,organize:true}); },
     route_wire({wireId,bends,color,spacing,preview}) {
       if (!wireId) throw Error('wireId required');
       return layout({wireId,bends,color,spacing,preview});

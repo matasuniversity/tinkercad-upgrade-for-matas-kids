@@ -4,7 +4,7 @@
   const REQ_SOURCE = 'matas-circuits-mcp-relay';
   const RES_SOURCE = 'matas-circuits-mcp-page';
   // Autorouting runs on Tinkercad's main thread; leave room for larger circuits.
-  const TIMEOUT_MS = 20000;
+  const TIMEOUT_MS = 60000;
 
   let seq = 0;
   const pending = new Map();

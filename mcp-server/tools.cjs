@@ -14,9 +14,9 @@ const TOOLS = [
   ...['autoroute','organize_layout'].map(command=>({
     name:'circuits_'+command,
     description:command==='autoroute'
-      ? 'Tidy all editable wires after building a circuit. Preserve connections, positions and existing colors by default.'
-      : 'Move free-standing components into a spaced grid and reroute. Use only when rearrangement is requested. Preview first.',
-    inputSchema:{type:'object',properties:{...layoutOptions,recolor:{type:'boolean',description:'Reassign colors by pin role.'}}}
+      ? 'Tidy all editable wires after building a circuit. Preserves connections, positions and existing colors by default; automatically adapts pitch and repairs close parallels.'
+      : 'Tidy a component layout: separate colliding parts (deliberate arrangements such as shapes survive; a piled board falls back to connectivity-layered rows), reroute wires and recolor them by pin role by default (recolor:false keeps colors). Use when rearrangement is requested. Preview first.',
+    inputSchema:{type:'object',properties:{...layoutOptions,recolor:{type:'boolean',description:'Reassign colors by pin role. Defaults to false for autoroute and true for organize_layout.'}}}
   })),
   {
     name:'circuits_validate_layout',
@@ -38,7 +38,7 @@ const TOOLS = [
   },
   {
     name: 'circuits_get_blocks',
-    description: 'Read Blockly XML, IDs, field names, revision and generated source. Text-only programs are returned without XML.',
+    description: 'Read the board program: mode (blocks or text), Blockly XML, block IDs, revision and generated source. Text-only programs are returned without XML.',
     inputSchema: {type: 'object', properties: target},
   },
   {
@@ -48,7 +48,7 @@ const TOOLS = [
   },
   {
     name: 'circuits_edit_blocks',
-    description: 'Edit native Blockly. Supply either full xml or ordered operations. set changes a field. insert/move attaches after target or into its named statement/input (slot). remove preserves successors. Replace XML for arbitrary variables, loops and nesting. Stop simulation first.',
+    description: 'Create or edit a program as native Blockly blocks. Read revision with circuits_get_blocks first. Supply full xml (replaces/creates the whole program as blocks, even when the current program is text) or ordered operations: set changes a field, insert/move attaches after target or into its named statement/input (slot), remove preserves successors. Preview generates code. Stop simulation first. For plain Arduino C++ use circuits_update_component code.',
     inputSchema: {type: 'object', required: ['revision'], properties: {
       ...target, revision: {type: 'string', description: 'From circuits_get_blocks.'},
       xml: {type: 'string', description: 'Complete Blockly <xml> document. Use IDs for blocks referenced by later edits.'},
@@ -123,7 +123,7 @@ const TOOLS = [
   },
   {
     name: 'circuits_update_component',
-    description: 'Move, rotate, rename, update properties, or replace code on an existing component.',
+    description: 'Move, rotate, rename, update properties, or replace the program of an existing component. The code field writes plain Arduino C++ through the Tinkercad text editor (Text mode, persists on reload); use circuits_edit_blocks to program with Blockly blocks.',
     inputSchema: {
       type: 'object',
       required: ['device'],
@@ -134,7 +134,7 @@ const TOOLS = [
         y: { type: 'number', description: 'New breadboard Y coordinate.' },
         rotation: { type: 'number', description: 'New rotation in degrees.' },
         properties: { type: 'object', description: 'Property key/value updates.' },
-        code: { type: 'string', description: 'Optional source code for programmable devices (Arduino/micro:bit).' },
+        code: { type: 'string', description: 'Plain source code (Arduino C++) for a programmable board, saved in Text mode. Use circuits_edit_blocks for Blockly blocks.' },
         tabId: { type: 'number', description: 'Optional Chrome tab ID.' },
       },
     },

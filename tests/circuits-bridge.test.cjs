@@ -422,12 +422,14 @@ test('program discovery, board selection and stale-write protection', () => {
   a.getCodeId = () => 995;
   a.setCode('blink();//BLOCK_CODE_XML:<xml/>');
   const program = send('get_blocks').result;
+  assert.equal(program.mode, 'blocks');
   assert.equal(program.xml, '<xml/>');
   assert.equal(program.code, 'blink();');
   assert.equal(send('status').result.boards[0].id, program.device);
   a.setCode('changed();');
   assert.match(send('edit_blocks', {revision: program.revision, xml: '<xml/>'}).error, /changed/);
   assert.equal(send('get_blocks').result.xml, null);
+  assert.equal(send('get_blocks').result.mode, 'text');
   b.getCodeId = () => 995;
   assert.equal(send('get_blocks').ok, false);
   assert.equal(send('get_blocks', {device: program.device}).result.code, 'changed();');
@@ -633,28 +635,33 @@ test('bridge autoroute, recolor, organize_layout and preview recording', () => {
   assert.equal(recolored.ok, true);
   assert.equal(send('get_summary').result.wires.find(w => w.id === ids[0]).color, 'green');
 
-  // Organize preview changes nothing; the write moves components and reconnects their wires.
+  // Organize separates a collision, reroutes and recolors by pin role by default.
+  assert.equal(send('update_component', { device: 'R1', x: 16 }).ok, true);
+  send('route_wire', { wireId: ids[0], color: 'purple' });
   const positionsBefore = send('get_summary').result.devices.map(d => ({ id: d.id, ...d.position }));
   log.length = 0;
   const orgPreview = send('organize_layout', { preview: true });
   assert.equal(orgPreview.ok, true, orgPreview.error);
-  assert.equal(orgPreview.result.moves.length, 2);
+  assert.equal(orgPreview.result.moves.length, 1);
   assert.deepEqual(send('get_summary').result.devices.map(d => ({ id: d.id, ...d.position })), positionsBefore);
+  assert.equal(send('get_summary').result.wires.find(w => w.id === ids[0]).color, 'purple');
   assert.deepEqual(log, []);
 
   const orgWrite = send('organize_layout', {});
   assert.equal(orgWrite.ok, true, orgWrite.error);
-  assert.equal(orgWrite.result.moves.length, 2);
+  assert.equal(orgWrite.result.moves.length, 1);
   const summary = send('get_summary').result;
   const moved = summary.devices.find(d => d.name === 'R1');
-  assert.equal(moved.position.x, 60);
+  assert.equal(moved.position.x, 21);
   assert.equal(moved.position.y, 20);
   const organized = send('validate_layout', {}).result;
   assert.equal(organized.counts.diagonals, 0);
   assert.equal(organized.counts.componentOverlaps, 0);
+  assert.equal(organized.counts.close, 0);
   assert.equal(organized.ok, true);
   const wireA = summary.wires.find(w => w.id === ids[0]);
-  assert.equal(wireA.points.at(-1).x, 65);
+  assert.equal(wireA.color, 'green');
+  assert.equal(wireA.points.at(-1).x, 26);
   assert.equal(wireA.points.at(-1).y, 50);
   assert.ok(isOrthogonal(wireA.points));
   assert.deepEqual(log, ['start', 'publish']);

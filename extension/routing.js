@@ -8,6 +8,9 @@
   const BEND_FACTOR = 2.5;
   const OVERLAP = 600;
   const NEAR = 4;
+  // Parallel wires closer than the validator's minimum gap are hard defects, so the
+  // search must avoid them far more strongly than merely "near" lanes.
+  const CLOSE_COST = 80;
   const OBSTACLE = 1e5;
   const PIN_PAD = 2;
   // Weighted A*: with a modestly inflated Manhattan heuristic the search stays in a
@@ -40,16 +43,59 @@
   }
 
   // Wire colors follow the MATAS teaching convention: power, ground, buses, signals.
-  function color(a, b) {
-    const names = [a, b].map(p => String(p?.terminal ?? '').toLowerCase().trim());
+  function colorNames(names) {
+    const lowered = (names || []).map(n => String(n ?? '').toLowerCase().trim());
     for (const [pattern, value] of [
       [/gnd|ground|земля|мінус|negative|^-$|^vss$/, 'black'],
       [/3[.,v]3/, 'orange'],
       [/5\s*[vв]|vcc|vdd|\bvin\b|\bvbus\b|живлення|плюс|positive|power|^\+$/, 'red'],
       [/\b(sda|scl|sdi|sdo|mosi|miso|sck|sclk|ss|cs|rx|tx|rxd|txd|spi|i2c)\d*\b/, 'blue'],
       [/^a\d+|analog|аналог/, 'yellow'],
-    ]) if (names.some(n => pattern.test(n))) return value;
+    ]) if (lowered.some(n => pattern.test(n))) return value;
     return 'green';
+  }
+  function color(a, b) {
+    return colorNames([a?.terminal, b?.terminal]);
+  }
+
+  // Recolor by electrical net, not just by pin names: a cathode chain wired to a board
+  // GND pin is a ground bus (black), a reset chain wired to VCC is a power bus (red).
+  function recolor(model) {
+    const { wires } = model;
+    const parent = new Map();
+    const names = new Map();
+    const find = k => {
+      let r = k;
+      while (parent.get(r) !== r) r = parent.get(r);
+      while (parent.get(k) !== r) { const next = parent.get(k); parent.set(k, r); k = next; }
+      return r;
+    };
+    const add = p => {
+      if (!p || p.deviceId == null) return null;
+      const k = key(p);
+      if (!parent.has(k)) { parent.set(k, k); names.set(k, p.terminal); }
+      return k;
+    };
+    for (const w of wires) {
+      const a = add(w.from), b = add(w.to);
+      if (!a || !b) continue;
+      const ra = find(a), rb = find(b);
+      if (ra !== rb) parent.set(ra, rb);
+    }
+    const nets = new Map();
+    for (const [k, name] of names) {
+      const r = find(k);
+      if (!nets.has(r)) nets.set(r, []);
+      nets.get(r).push(name);
+    }
+    for (const w of wires) {
+      if (w.fixed) continue;
+      const a = w.from?.deviceId != null ? key(w.from) : null;
+      const b = w.to?.deviceId != null ? key(w.to) : null;
+      const r = a && parent.has(a) ? find(a) : b && parent.has(b) ? find(b) : null;
+      w.color = colorNames([...(r ? nets.get(r) || [] : []), w.from?.terminal, w.to?.terminal]);
+    }
+    return wires;
   }
 
   function compact(points) {
@@ -146,6 +192,7 @@
     let cost = port.len;
     if (!port.len) return cost;
     const vertical = Math.abs(pin.y - port.y) > EPS;
+    const close = Math.max(2, s / 2);
     for (const { a: c, b: d, shared } of used) {
       const lineVertical = Math.abs(c.x - d.x) < EPS;
       if (vertical === lineVertical) {
@@ -158,7 +205,8 @@
         if (gap < 0.01) {
           if (shared) cost = Math.min(cost, port.len * 0.05 + Math.max(0, port.len - overlap));
           else cost += OVERLAP * overlap;
-        } else cost += (shared ? 3 : NEAR) * overlap;
+        } else if (!shared && gap < close - 0.01) cost += CLOSE_COST * overlap;
+        else cost += (shared ? 3 : NEAR) * overlap;
       } else if (!shared && intersects(c, d, pin, port)) {
         cost += CROSS;
       }
@@ -182,10 +230,15 @@
       ys.add(Math.ceil(b + s));
       if (box.center) addPoint(box.center);
     }
+    const mid = Math.max(2, s / 2);
     for (const { a, b } of used) {
       addPoint(a); addPoint(b);
-      if (Math.abs(a.x - b.x) < EPS) { xs.add(a.x - s); xs.add(a.x + s); }
-      if (Math.abs(a.y - b.y) < EPS) { ys.add(a.y - s); ys.add(a.y + s); }
+      if (Math.abs(a.x - b.x) < EPS) {
+        xs.add(a.x - s); xs.add(a.x + s); xs.add(a.x - mid); xs.add(a.x + mid);
+      }
+      if (Math.abs(a.y - b.y) < EPS) {
+        ys.add(a.y - s); ys.add(a.y + s); ys.add(a.y - mid); ys.add(a.y + mid);
+      }
     }
     const X = [...xs].sort((a, b) => a - b), Y = [...ys].sort((a, b) => a - b);
     const width = X.length, height = Y.length, size = width * height;
@@ -205,6 +258,7 @@
       const n = coords.length - 1, out = new Float64Array(n * tracks.length);
       const parallel = vertical ? vLines : hLines;
       const crossing = vertical ? hLines : vLines;
+      const close = Math.max(2, s / 2);
       for (let ti = 0; ti < tracks.length; ti++) {
         const k = tracks[ti];
         const spans = boxes.filter(d => vertical ? k > d.l + 0.01 && k < d.r - 0.01 : k > d.t + 0.01 && k < d.b - 0.01)
@@ -227,7 +281,8 @@
               if (line.shared) factor = Math.min(factor, 0.05);
               else factor = Math.max(factor, OVERLAP);
             } else {
-              factor = Math.max(factor, line.shared ? 3 : NEAR);
+              const cost = line.shared ? 3 : line.gap < close - 0.01 ? CLOSE_COST : NEAR;
+              factor = Math.max(factor, cost);
             }
           }
           for (const line of cross) {
@@ -438,32 +493,62 @@
       c.crossings * 40 + c.diagonals * 5000 + length + bends * 6;
   }
 
+  const HARD = new Set(['diagonals', 'overlaps', 'close', 'obstructions', 'pinHits']);
+  const hardCount = v => v.counts.diagonals + v.counts.overlaps + v.counts.close +
+    v.counts.obstructions + v.counts.pinHits;
+  function rank(model, s, id) {
+    const v = validate(model, s);
+    const hard = hardCount(v);
+    return { v, hard, key: [hard ? 1 : 0, hard, v.counts.crossings, score(model, s, id)] };
+  }
+  const better = (a, b) => {
+    for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > EPS) return a[i] < b[i];
+    return false;
+  };
+
   function route(model, s = 5, id, bends) {
     check(s);
     if (Array.isArray(bends) && !bends.length) bends = undefined;
     const { wires } = model;
-    let best, bestScore = Infinity;
-    // One construction pass in wire order is enough now that the rip-up pass below
-    // cleans up the few wires that ended up crossing or hugging a neighbour.
-    const orders = wires.length > 80 ? [1] : [0];
-    for (const order of orders) {
-      plot(model, s, id, bends, order);
-      const cost = score(model, s, id);
-      if (cost < bestScore) {
-        bestScore = cost;
-        best = wires.map(w => w.points.map(p => ({ x: p.x, y: p.y })));
+    const original = wires.map(w => w.points.map(p => ({ x: p.x, y: p.y })));
+    const restore = () => wires.forEach((w, i) => { w.points = original[i].map(p => ({ ...p })); });
+    let best = null;
+    const consider = (pitch, order) => {
+      restore();
+      plot(model, pitch, id, bends, order);
+      const r = rank(model, s, id);
+      if (!best || better(r.key, best.rank.key)) {
+        best = { pitch, rank: r, points: wires.map(w => w.points.map(p => ({ ...p }))) };
+      }
+      return r;
+    };
+    if (id != null || bends !== undefined) {
+      // Single-wire/manual edits: one deterministic pass with the requested spacing.
+      consider(s, 0);
+    } else {
+      const firstOrder = wires.length > 80 ? 1 : 0;
+      const first = consider(s, firstOrder);
+      if (first.hard > 0) {
+        // Dense boards are sensitive to pitch and construction order: sample a few
+        // pitches and keep the tidiest result, preferring the requested spacing on ties.
+        for (const pitch of [4, 3, 5, 6]) {
+          if (pitch !== s && pitch >= 3 && pitch <= 30 && best.rank.hard > 0) consider(pitch, firstOrder);
+        }
+        if (best.rank.hard > 0) consider(best.pitch, firstOrder === 0 ? 1 : 0);
       }
     }
-    wires.forEach((w, i) => { w.points = best[i]; });
-    if (id != null || bends !== undefined || wires.length > 60) return;
-    // Rip-up pass: re-route only wires named in a current issue, one at a time against
-    // the finished harness, and keep a new path only when the whole board improves.
-    const span = w => Math.abs(first(w).x - last(w).x) + Math.abs(first(w).y - last(w).y);
+    restore();
+    wires.forEach((w, i) => { w.points = best.points[i].map(p => ({ ...p })); });
+    if (id != null || bends !== undefined) return;
+    // Rip-up pass: re-route only wires named in a hard issue, one at a time against the
+    // finished harness, and keep a new path only when the whole board improves.
     const tried = new Set();
-    for (let round = 0; round < 2; round++) {
+    for (let round = 0; round < 3; round++) {
+      const issues = validate(model, s).issues.filter(i => HARD.has(i.type));
+      if (!issues.length) break;
+      const span = w => Math.abs(first(w).x - last(w).x) + Math.abs(first(w).y - last(w).y);
       const ids = new Set();
-      for (const issue of validate(model, s).issues) {
-        if (issue.type === 'componentOverlaps') continue;
+      for (const issue of issues) {
         ids.add(issue.id);
         if (issue.other) ids.add(issue.other);
       }
@@ -474,10 +559,11 @@
       for (const w of jobs) {
         tried.add(w.id);
         const old = w.points;
-        const before = score(model, s);
+        const before = rank(model, s, null);
         try {
-          plot(model, s, w.id, undefined, 0);
-          if (score(model, s) < before - EPS) accepted++;
+          plot(model, best.pitch, w.id, undefined, 0);
+          const after = rank(model, s, null);
+          if (better(after.key, before.key)) accepted++;
           else w.points = old;
         } catch {
           w.points = old;
@@ -487,34 +573,157 @@
     }
   }
 
+  const isBoard = d => /arduino|uno|micro:bit|board|plc|mcu/i.test(String(d.typeName || ''));
+
+  // Layout: keep a readable arrangement (clusters, shapes, signal flow) intact and only
+  // separate overlapping bodies; a badly piled board falls back to a connectivity-driven
+  // layered placement (BFS levels from the main hub, barycenter ordering inside rows).
   function organize({ devices, wires }, s = 5) {
     check(s);
     if (wires.some(w => w.fixed) || devices.some(d => !d.box || !valid(d.position) || /breadboard/i.test(d.typeName))) {
       throw Error('Layout needs free-standing components with known dimensions');
     }
-    const sorted = [...devices].sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
-    if (!sorted.length) return [];
-    const count = Math.ceil(Math.sqrt(sorted.length));
-    const left = Math.min(...devices.map(d => d.box.x));
-    let top = Math.min(...devices.map(d => d.box.y));
+    if (!devices.length) return [];
     const moves = [];
-    for (let i = 0; i < sorted.length; i += count) {
-      const row = sorted.slice(i, i + count).sort((a, b) => a.position.x - b.position.x);
-      let x = left;
-      const h = Math.max(...row.map(d => d.box.height));
-      for (const d of row) {
-        const dx = Math.round(x - d.box.x), dy = Math.round(top + (h - d.box.height) / 2 - d.box.y);
-        d.box.x += dx; d.box.y += dy;
-        d.position.x += dx; d.position.y += dy;
-        moves.push({ id: d.id, x: d.position.x, y: d.position.y });
-        for (const w of wires) {
-          for (const [pin, p] of [[w.from, first(w)], [w.to, last(w)]]) {
-            if (pin.deviceId === d.id) { p.x += dx; p.y += dy; }
-          }
+    const shift = (d, dx, dy) => {
+      if (Math.abs(dx) < EPS && Math.abs(dy) < EPS) return;
+      d.box.x += dx; d.box.y += dy;
+      d.position.x += dx; d.position.y += dy;
+      for (const w of wires) {
+        for (const [pin, p] of [[w.from, first(w)], [w.to, last(w)]]) {
+          if (pin.deviceId === d.id) { p.x += dx; p.y += dy; }
         }
-        x += d.box.width + s * 8;
       }
-      top += h + s * 8;
+      const m = moves.find(x => x.id === d.id);
+      if (m) { m.x = d.position.x; m.y = d.position.y; }
+      else moves.push({ id: d.id, x: d.position.x, y: d.position.y });
+    };
+    const overlapOf = (a, b) => {
+      const ox = Math.min(a.box.x + a.box.width, b.box.x + b.box.width) - Math.max(a.box.x, b.box.x);
+      const oy = Math.min(a.box.y + a.box.height, b.box.y + b.box.height) - Math.max(a.box.y, b.box.y);
+      return ox > 0.01 && oy > 0.01 ? [ox, oy] : null;
+    };
+    const degree = new Map(devices.map(d => [d.id, 0]));
+    for (const w of wires) {
+      if (w.from.deviceId !== w.to.deviceId) {
+        degree.set(w.from.deviceId, (degree.get(w.from.deviceId) || 0) + 1);
+        degree.set(w.to.deviceId, (degree.get(w.to.deviceId) || 0) + 1);
+      }
+    }
+
+    const layered = () => {
+      const ids = devices.map(d => d.id);
+      const adj = new Map(ids.map(id => [id, new Map()]));
+      for (const w of wires) {
+        const u = w.from.deviceId, v = w.to.deviceId;
+        if (u && v && u !== v && adj.has(u) && adj.has(v)) {
+          adj.get(u).set(v, (adj.get(u).get(v) || 0) + 1);
+          adj.get(v).set(u, (adj.get(v).get(u) || 0) + 1);
+        }
+      }
+      const root = [...devices].sort((a, b) =>
+        (isBoard(b) ? 1 : 0) - (isBoard(a) ? 1 : 0) ||
+        degree.get(b.id) - degree.get(a.id) || ids.indexOf(a.id) - ids.indexOf(b.id))[0];
+      const level = new Map([[root.id, 0]]);
+      let frontier = [root.id];
+      while (frontier.length) {
+        const next = [];
+        for (const id of frontier) {
+          const nbrs = [...adj.get(id).keys()].sort((a, b) =>
+            degree.get(b) - degree.get(a) || ids.indexOf(a) - ids.indexOf(b));
+          for (const n of nbrs) if (!level.has(n)) { level.set(n, level.get(id) + 1); next.push(n); }
+        }
+        frontier = next;
+      }
+      const maxLevel = Math.max(0, ...level.values());
+      for (const d of devices) if (!level.has(d.id)) level.set(d.id, maxLevel + 1);
+      const rows = new Map();
+      for (const d of devices) {
+        const l = level.get(d.id);
+        if (!rows.has(l)) rows.set(l, []);
+        rows.get(l).push(d);
+      }
+      const levels = [...rows.keys()].sort((a, b) => a - b);
+      const gap = Math.max(6, s * 3);
+      const centerBase = devices.reduce((sum, d) => sum + d.box.x + d.box.width / 2, 0) / devices.length;
+      const placed = new Map();
+      const starts = new Map();
+      // Order rows against already placed neighbours (barycenter), then place them.
+      for (const l of levels) {
+        const row = rows.get(l);
+        const bary = d => {
+          let sum = 0, n = 0;
+          for (const [nid, wt] of adj.get(d.id)) {
+            if (placed.has(nid)) { sum += placed.get(nid) * wt; n += wt; }
+          }
+          return n ? sum / n : d.box.x + d.box.width / 2;
+        };
+        row.sort((a, b) => (bary(a) - bary(b)) || (a.box.x - b.box.x) || (a.box.y - b.box.y));
+        const total = row.reduce((sum, d) => sum + d.box.width, 0) + gap * (row.length - 1);
+        let x = centerBase - total / 2;
+        starts.set(l, x);
+        for (const d of row) {
+          placed.set(d.id, x + d.box.width / 2);
+          x += d.box.width + gap;
+        }
+      }
+      let top = Math.min(...devices.map(d => d.box.y));
+      for (const l of levels) {
+        const row = rows.get(l);
+        const h = Math.max(...row.map(d => d.box.height));
+        let x = starts.get(l);
+        for (const d of row) {
+          shift(d, Math.round(x - d.box.x), Math.round(top + (h - d.box.height) / 2 - d.box.y));
+          x += d.box.width + gap;
+        }
+        top += h + Math.max(10, s * 5);
+      }
+    };
+
+    let overlapping = 0;
+    for (let i = 0; i < devices.length; i++) {
+      for (let j = 0; j < i; j++) if (overlapOf(devices[i], devices[j])) overlapping++;
+    }
+    if (overlapping > Math.max(2, devices.length / 3)) {
+      layered();
+      return moves;
+    }
+    // Gentle separation: push the less connected (or right/lower) body just clear, so a
+    // deliberate arrangement survives and only collisions are resolved.
+    for (let iter = 0; iter < 80 && overlapping; iter++) {
+      let movedAny = false;
+      for (let i = 0; i < devices.length; i++) {
+        for (let j = 0; j < i; j++) {
+          const a = devices[i], b = devices[j];
+          const ov = overlapOf(a, b);
+          if (!ov) continue;
+          const [ox, oy] = ov;
+          const pad = 1;
+          if (ox <= oy) {
+            const ac = a.box.x + a.box.width / 2, bc = b.box.x + b.box.width / 2;
+            const mover = Math.abs(ac - bc) > 0.01
+              ? (ac > bc ? a : b)
+              : ((degree.get(a.id) || 0) <= (degree.get(b.id) || 0) ? a : b);
+            shift(mover, (mover === a ? (ac >= bc ? 1 : -1) : (bc >= ac ? 1 : -1)) * (ox + pad), 0);
+          } else {
+            const ac = a.box.y + a.box.height / 2, bc = b.box.y + b.box.height / 2;
+            const mover = Math.abs(ac - bc) > 0.01
+              ? (ac > bc ? a : b)
+              : ((degree.get(a.id) || 0) <= (degree.get(b.id) || 0) ? a : b);
+            shift(mover, 0, (mover === a ? (ac >= bc ? 1 : -1) : (bc >= ac ? 1 : -1)) * (oy + pad));
+          }
+          movedAny = true;
+        }
+      }
+      overlapping = 0;
+      for (let i = 0; i < devices.length; i++) {
+        for (let j = 0; j < i; j++) if (overlapOf(devices[i], devices[j])) overlapping++;
+      }
+      if (!movedAny) break;
+    }
+    if (overlapping) {
+      moves.length = 0;
+      layered();
     }
     return moves;
   }
@@ -642,7 +851,7 @@
     };
   }
 
-  const api = { route, color, organize, validate };
+  const api = { route, color, recolor, organize, validate };
   if (typeof window === 'undefined') module.exports = api;
   else window.matasRouting = api;
 })();

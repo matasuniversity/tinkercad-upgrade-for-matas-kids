@@ -103,7 +103,15 @@ test('MCP server stdio initialize, tools/list, and tools/call', async () => {
     assert.equal(addWire.inputSchema.properties.route.default, true);
     assert.match(addWire.inputSchema.properties.color.description, /pin role/);
     assert.match(init.result.instructions, /circuits_autoroute/);
-    assert.match(init.result.instructions, /organize_layout only when/i);
+    assert.match(init.result.instructions, /circuits_organize_layout.*only when/i);
+    assert.match(init.result.instructions, /native Blockly/);
+    assert.match(init.result.instructions, /plain Arduino C\+\+/);
+    const editBlocks = list.result.tools.find(t => t.name === 'circuits_edit_blocks');
+    assert.match(editBlocks.description, /native Blockly blocks/);
+    assert.match(editBlocks.description, /even when the current program is text/);
+    const updateComponent = list.result.tools.find(t => t.name === 'circuits_update_component');
+    assert.match(updateComponent.inputSchema.properties.code.description, /Text mode/);
+    assert.match(autoroute.description, /adapts pitch and repairs close parallels/);
 
     const status = await rpc(3, 'tools/call', { name: 'circuits_status', arguments: {} });
     assert.equal(status.result.isError, undefined);

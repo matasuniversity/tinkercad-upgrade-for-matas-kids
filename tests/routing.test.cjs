@@ -44,6 +44,34 @@ test('wire colors follow the pin role convention', () => {
   assert.equal(c('Поріг', 'Запуск'), 'green');
 });
 
+test('recolor follows electrical nets: ground and power chains get their bus color', () => {
+  const model = {
+    devices: [],
+    wires: [
+      wire('w1', ['mcu', '5V'], [0, 0], ['ic', 'Живлення'], [10, 0]),
+      wire('w2', ['ic', 'Живлення'], [10, 0], ['ic', 'Очищення регістра зсуву'], [20, 0]),
+      wire('w3', ['ic', 'Очищення регістра зсуву'], [20, 0], ['ic2', 'Очищення регістра зсуву'], [30, 0]),
+      wire('w4', ['mcu', 'GND'], [0, 10], ['l1', 'Катод'], [10, 10]),
+      wire('w5', ['l1', 'Катод'], [10, 10], ['l2', 'Катод'], [20, 10]),
+      wire('w6', ['l2', 'Катод'], [20, 10], ['ic', 'Земля'], [30, 10]),
+      wire('w7', ['ic', 'Вихід 1'], [40, 0], ['r1', 'Контакт 2'], [50, 0], { color: 'red' }),
+      wire('w8', ['r1', 'Контакт 1'], [50, 10], ['l1', 'Анод'], [60, 10], { color: 'blue' }),
+      wire('w9', ['mcu', 'D2'], [0, 20], ['ic', 'Вхід'], [10, 20]),
+    ],
+  };
+  router.recolor(model);
+  const colors = Object.fromEntries(model.wires.map(w => [w.id, w.color]));
+  assert.equal(colors.w1, 'red');
+  assert.equal(colors.w2, 'red');
+  assert.equal(colors.w3, 'red');
+  assert.equal(colors.w4, 'black');
+  assert.equal(colors.w5, 'black');
+  assert.equal(colors.w6, 'black');
+  assert.equal(colors.w7, 'green');
+  assert.equal(colors.w8, 'green');
+  assert.equal(colors.w9, 'green');
+});
+
 test('validate separates hard defects from advisory crossings', () => {
   const straight = () => wire('w1', ['d1', 'p1'], [0, 0], ['d2', 'p2'], [20, 0]);
 
@@ -163,43 +191,62 @@ test('manual bends, empty bends and validation errors', () => {
   assert.throws(() => router.route(make(), 5, 'w1', Array.from({ length: 257 }, () => ({ x: 0, y: 0 }))), /Invalid bends/);
 });
 
-test('organize lays components out in a grid and moves their wire endpoints with them', () => {
-  const model = {
-    devices: [dev('d3', -20, 40, 10, 10), dev('d1', 0, 0), dev('d2', 30, 10)],
-    wires: [wire('w1', ['d1', 'A'], [20, 10], ['d2', 'B'], [30, 20]),
-      wire('w2', ['d3', 'A'], [-10, 45], ['d1', 'B'], [10, 20], { fixed: true })],
+test('organize preserves deliberate layouts, separates overlaps and falls back to layers when piled', () => {
+  // Already tidy: nothing moves, a deliberate arrangement (e.g. a heart shape) survives.
+  const tidy = {
+    devices: [dev('d1', 0, 0), dev('d2', 30, 0)],
+    wires: [wire('w1', ['d1', 'A'], [20, 10], ['d2', 'B'], [30, 20])],
   };
-  assert.throws(() => router.organize(model, 5), /free-standing/);
-  model.wires[1].fixed = false;
+  assert.deepEqual(router.organize(tidy, 5), []);
 
-  const before = model.devices.map(d => ({ x: d.box.x, y: d.box.y }));
-  const moves = router.organize(model, 5);
-  assert.equal(moves.length, 3);
-  for (const move of moves) {
-    const d = model.devices.find(x => x.id === move.id);
+  // Overlapping pair: only the right body is pushed just clear; its wire endpoints follow.
+  const pair = {
+    devices: [dev('d1', 0, 0, 20, 20), dev('d2', 10, 5, 20, 20)],
+    wires: [
+      wire('w1', ['d1', 'A'], [20, 10], ['d2', 'B'], [30, 25]),
+      wire('w2', ['d2', 'A'], [10, 15], ['d1', 'B'], [0, 10]),
+    ],
+  };
+  const moves = router.organize(pair, 5);
+  assert.equal(moves.length, 1);
+  const d2 = pair.devices.find(d => d.id === 'd2');
+  assert.equal(d2.box.x, 21);
+  assert.equal(d2.position.x, 21);
+  assert.equal(pair.wires[0].points.at(-1).x, 41);
+  assert.equal(pair.wires[0].points.at(-1).y, 25);
+  assert.equal(router.validate(pair, 5).counts.componentOverlaps, 0);
+
+  // A piled board (many overlaps) gets the connectivity-layered fallback:
+  // the Arduino hub on top, its neighbours in the next row, their loads below.
+  const devices = [dev('hub', 0, 0, 40, 20, { typeName: 'Arduino Uno' })];
+  const wires = [];
+  for (let i = 0; i < 5; i++) {
+    devices.push(dev('a' + i, 5, 40, 20, 20));
+    wires.push(wire('w' + i, ['hub', 'P' + i], [4 + i * 8, 20], ['a' + i, 'A'], [15, 40]));
+  }
+  for (let i = 0; i < 4; i++) {
+    devices.push(dev('b' + i, 5, 80, 20, 20));
+    wires.push(wire('wb' + i, ['a0', 'B'], [15, 60], ['b' + i, 'A'], [15, 80]));
+  }
+  const piledMoves = router.organize({ devices, wires }, 5);
+  assert.equal(piledMoves.length, 10);
+  const hub = devices.find(d => d.id === 'hub');
+  const rowA = devices.filter(d => /^a/.test(d.id));
+  const rowB = devices.filter(d => /^b/.test(d.id));
+  assert.equal(router.validate({ devices, wires }, 5).counts.componentOverlaps, 0);
+  assert.equal(new Set(rowA.map(d => d.box.y)).size, 1);
+  for (const d of rowA) assert.ok(d.box.y >= hub.box.y + hub.box.height - 0.01);
+  for (const d of rowB) assert.ok(d.box.y > rowA[0].box.y);
+  for (const move of piledMoves) {
+    const d = devices.find(x => x.id === move.id);
     assert.equal(d.position.x, move.x);
     assert.equal(d.position.y, move.y);
   }
-  const boxes = model.devices.map(d => d.box);
-  for (let i = 0; i < boxes.length; i++) {
-    for (let j = 0; j < i; j++) {
-      const a = boxes[i], b = boxes[j];
-      assert.ok(a.x + a.width < b.x || b.x + b.width < a.x || a.y + a.height < b.y || b.y + b.height < a.y,
-        'organized boxes must not overlap');
-    }
-  }
-  // The fixed wire was made editable above, and its pins moved with the components.
-  for (const w of model.wires) {
-    const from = model.devices.find(d => d.id === w.from.deviceId);
-    const to = model.devices.find(d => d.id === w.to.deviceId);
-    assert.ok(w.points[0].x >= from.box.x - 1 && w.points[0].x <= from.box.x + from.box.width + 1);
-    assert.ok(w.points.at(-1).x >= to.box.x - 1 && w.points.at(-1).x <= to.box.x + to.box.width + 1);
-  }
-  assert.ok(before.some((b, i) => b.x !== model.devices[i].box.x || b.y !== model.devices[i].box.y));
-  router.route(model, 5);
-  const v = router.validate(model, 5);
-  assert.equal(v.counts.componentOverlaps, 0);
-  assert.equal(v.ok, true);
+  router.route({ devices, wires }, 5);
+  const routed = router.validate({ devices, wires }, 5);
+  assert.equal(routed.counts.diagonals, 0);
+  assert.equal(routed.counts.componentOverlaps, 0);
+  assert.equal(routed.ok, true);
 
   assert.throws(() => router.organize({
     devices: [dev('bb', 0, 0, 100, 50, { typeName: 'Breadboard' })], wires: [],

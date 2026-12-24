@@ -73,7 +73,7 @@ function parseFrames(buffer, onFrame) {
 }
 
 class ExtensionBridge {
-  constructor({ host = '127.0.0.1', port = 47321, timeoutMs = 25000 } = {}) {
+  constructor({ host = '127.0.0.1', port = 47321, timeoutMs = 90000 } = {}) {
     this.host = host;
     this.port = port;
     this.timeoutMs = timeoutMs;
