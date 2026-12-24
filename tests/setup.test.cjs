@@ -39,6 +39,7 @@ test('bootstrap selects new, reuse and verify without touching real profiles', {
   assert.match(run(), /Client=opencode Mode=new/);
   assert.match(run(), /Mode=verify/);
   assert.match(run('-Client','codex','-Check'), /Mode=reuse/);
+  assert.match(run('-ProfileName','3d','-Check'), /Mode=reuse/);
   fs.unlinkSync(env.OPENCODE_CONFIG);
   assert.match(run('-Check'), /Mode=reuse/);
 });

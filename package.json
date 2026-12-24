@@ -1,11 +1,12 @@
 {
   "name": "tinkercad-upgrade-for-matas-kids",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
-  "description": "Chrome extension with Ukrainian localization and local MCP server for Tinkercad Circuits.",
+  "description": "Chrome extension with Ukrainian localization and local MCP server for Tinkercad Circuits and 3D Design.",
   "scripts": {
     "test": "node --test tests/*.test.cjs",
     "deploy:dev": "node tools/deploy-dev.cjs",
+    "mcp:3d": "node mcp-server/design.cjs",
     "mcp": "node mcp-server/index.cjs"
   },
   "engines": {

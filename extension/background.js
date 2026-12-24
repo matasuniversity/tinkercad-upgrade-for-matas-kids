@@ -1,7 +1,7 @@
-(() => {
+function connectProfile(design) {
   'use strict';
 
-  const WS_URL = 'ws://127.0.0.1:47321/ws';
+  const WS_URL = design ? 'ws://127.0.0.1:47322/ws' : 'ws://127.0.0.1:47321/ws';
   const RECONNECT_MIN_MS = 1500;
   const RECONNECT_MAX_MS = 4000;
   const KEEPALIVE_MS = 20000;
@@ -33,6 +33,9 @@
   }
 
   async function forwardCommand(command, params = {}) {
+    const list = command === (design ? 'design_list_projects' : 'list_projects');
+    if (command.startsWith('design_') !== design) throw Error('Wrong MCP profile');
+    if (design && !list && !Number.isInteger(params.tabId)) throw Error('3D tabId required');
     const tabs = await chrome.tabs.query({ url: TINKERCAD_PATTERNS });
     const candidates = tabs.filter(tab => params.tabId == null || tab.id === params.tabId)
       .sort((a, b) => Number(b.active) - Number(a.active));
@@ -44,21 +47,22 @@
         const send = (command, params) => chrome.tabs.sendMessage(tab.id, {
           type: 'matas-circuits-mcp', command, params,
         }, {documentId: frame.documentId});
-        const status = await send('status', {}).catch(() => null);
+        const status = await send(command.startsWith('design_') ? 'design_status' : 'status', {}).catch(() => null);
         if (status?.ok && status.result?.ready) ready.push({tab, send, status});
       }
-      if (command !== 'list_projects' && tab.active && ready.length) break;
+      if (!list && tab.active && ready.length) break;
     }
-    if (command === 'list_projects') {
+    if (list) {
       const projects = ready.map(({tab, status}) => ({
         tabId: tab.id, title: tab.title, url: tab.url?.split('?')[0], active: tab.active,
-        deviceCount: status.result.deviceCount, wireCount: status.result.wireCount,
-        simulating: status.result.simulating, boards: status.result.boards,
+        ...(design ? {shapeCount:status.result.shapeCount,editable:status.result.editable} : {deviceCount: status.result.deviceCount, wireCount: status.result.wireCount,
+        simulating: status.result.simulating, boards: status.result.boards}),
       }));
       return {extensionConnected: true, projects,
-        reloadTabs: candidates.filter(t => /\/(editel|embed)(?:[/?]|$)/.test(t.url) &&
+        reloadTabs: candidates.filter(t => (design ? /\/edit(?:[/?]|$)/ : /\/(editel|embed)(?:[/?]|$)/).test(t.url) &&
           !projects.some(p => p.tabId === t.id)).map(t => ({tabId: t.id, title: t.title}))};
     }
+    if (design && ready.length !== 1) throw Error('Open a single ready 3D editor in the selected tab and reload it.');
     if (!ready.length) {
       if (command === 'status') return {extensionConnected: true, data: {ready: false},
         message: 'Open a Circuits editor and reload its tab after installing the extension.'};
@@ -66,9 +70,9 @@
     }
     if (ready.length > 1) throw new Error('Multiple Circuits editors available. Select a single editor using tabId.');
     const {tab, send, status} = ready[0];
-    const response = command === 'status' ? status : await send(command, params);
+    const response = command === 'status' || command === 'design_status' ? status : await send(command, params);
     if (!response?.ok) throw new Error(response?.error || 'Bridge command failed');
-    return {extensionConnected: true, tabId: tab.id, tabUrl: tab.url, tabTitle: tab.title, data: response.result};
+    return {extensionConnected: true, tabId: tab.id, tabUrl: tab.url?.split('?')[0], tabTitle: tab.title, data: response.result};
   }
 
   function scheduleReconnect() {
@@ -145,6 +149,8 @@
   chrome.alarms.onAlarm.addListener(({name}) => {
     if (name === 'bridge') connect();
   });
-  chrome.alarms.create('bridge', { periodInMinutes: 1 });
   connect();
-})();
+}
+chrome.alarms.create('bridge', { periodInMinutes: 1 });
+connectProfile(true);
+connectProfile(false);

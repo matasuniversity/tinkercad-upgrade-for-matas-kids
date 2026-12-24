@@ -944,6 +944,7 @@
     const msg = event.data;
     if (!msg || msg.source !== REQ_SOURCE || !msg.id) return;
 
+    if (msg.command?.startsWith?.("design_")) return;
     const handler = Object.hasOwn(handlers, msg.command) ? handlers[msg.command] : null;
     if (!handler) {
       window.postMessage({

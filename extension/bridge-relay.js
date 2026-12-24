@@ -25,7 +25,7 @@
     const id = `mcp-${Date.now()}-${++seq}`;
     const timer = setTimeout(() => {
       pending.delete(id);
-      sendResponse({ ok: false, error: 'Timed out waiting for Circuits bridge in page' });
+      sendResponse({ ok: false, error: 'Timed out waiting for Tinkercad bridge in page' });
     }, TIMEOUT_MS);
     pending.set(id, {
       timer,

@@ -27,7 +27,7 @@ function publish(file, data) {
   fs.writeFileSync(target + '.tmp', data);
   fs.renameSync(target + '.tmp', target);
 }
-for (const file of fs.readdirSync(src).filter(f => f.endsWith('.js'))) {
+for (const file of fs.readdirSync(src).filter(f => f.endsWith('.js') || f.endsWith('.png'))) {
   publish(file, fs.readFileSync(path.join(src, file)));
 }
 manifest.background.service_worker = 'dev-worker.js';

@@ -5,11 +5,12 @@ const os = require('node:os');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
 const {ExtensionBridge} = require('./ws-bridge.cjs');
-const {callTool} = require('./tools.cjs');
+
 
 // One browser socket per port. Other stdio processes use a per-user local pipe.
 class SharedBridge {
-  constructor(options) {
+  constructor(options, tools = require('./tools.cjs')) {
+    this.tools = tools;
     this.local = new ExtensionBridge(options);
     this.dir = path.join(os.homedir(), '.matas-tinkercad');
     this.marker = path.join(this.dir, this.local.port + '.pipe');
@@ -51,7 +52,7 @@ class SharedBridge {
           if (body.length > 2000000) throw new Error('Request too large');
         }
         const input = JSON.parse(body);
-        const data = input ? await callTool(this.local, input.name, input.args) : 'matas-circuits-v1';
+        const data = input ? await this.tools.callTool(this.local, input.name, input.args) : 'matas-circuits-v1';
         res.end(JSON.stringify({data}));
       } catch (error) {
         res.end(JSON.stringify({error: error.message}));
@@ -88,10 +89,10 @@ class SharedBridge {
       catch { await this.start(); }
     }
     if (this.remote) return this.request({name, args});
-    if (name !== 'circuits_list_projects' && this.local.port && !this.local.isConnected()) {
-      await callTool(this.local, 'circuits_list_projects');
+    if (name.startsWith('circuits_') && name !== 'circuits_list_projects' && this.local.port && !this.local.isConnected()) {
+      await this.tools.callTool(this.local, 'circuits_list_projects');
     }
-    return callTool(this.local, name, args);
+    return this.tools.callTool(this.local, name, args);
   }
 
   async close() {
