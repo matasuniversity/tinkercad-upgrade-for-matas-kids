@@ -428,6 +428,26 @@
   const marker = '//BLOCK_CODE_XML:';
   const revisions = new WeakMap();
 
+  // device.setCode() only changes the local property, which Tinkercad restores
+  // from ShareJS/CodeMirror on reload. Drive the real text editor so the new
+  // program is saved, recompiled and persisted as plain C++ (Text mode).
+  function setBoardCode(dev, code) {
+    if (typeof dev.setCode !== 'function') throw new Error('Device does not accept code: ' + callOrVal(dev, 'name'));
+    const panel = (state.app?.circuitEditor || state.editor)?.codePanel;
+    const editor = panel?.textEditor;
+    if (!panel || !editor || typeof editor.setCode !== 'function') {
+      dev.setCode(code);
+      return;
+    }
+    if (getSimulationState()) throw new Error('Stop simulation before editing code.');
+    if (editor.activeDevice !== dev && typeof panel.switchProgrammableComponent === 'function') {
+      panel.switchProgrammableComponent(dev, true);
+    }
+    if (editor.activeDevice !== dev) throw new Error('Could not select requested board.');
+    editor.setCode(code);
+    if (panel.modeEnum?.TEXT && typeof panel.setMode === 'function') panel.setMode(panel.modeEnum.TEXT, panel.modeEnum.TEXT);
+  }
+
   function boards() {
     return toArray(getCircuit()?.devices).filter(d => d.getCodeId?.() != null);
   }
@@ -785,7 +805,7 @@
         setDevicePosition(found, x, y, rotation);
       }
       if (properties && typeof properties === 'object') applyProperties(found, properties);
-      if (typeof code === 'string' && typeof found.setCode === 'function') found.setCode(code);
+      if (typeof code === 'string') setBoardCode(found, code);
       return serializeDevice(found, true);
     },
 

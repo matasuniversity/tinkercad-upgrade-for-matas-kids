@@ -433,6 +433,39 @@ test('program discovery, board selection and stale-write protection', () => {
   assert.equal(send('get_blocks', {device: program.device}).result.code, 'changed();');
 });
 
+test('update_component writes code through the Circuits text editor in Text mode', () => {
+  const { send, circuit, editor } = createMockCircuitEnv();
+  const [a] = circuit.devices.toArray();
+  a.getCodeId = () => 995;
+  a.setCode('old();//BLOCK_CODE_XML:<xml/>');
+  const calls = [];
+  const textEditor = {
+    activeDevice: null,
+    setCode(code) { calls.push(['setCode', code]); a.setCode(code); },
+  };
+  const panel = {
+    textEditor,
+    modeEnum: { NONE: 'None', BLOCKS: 'Blocks', TEXT: 'Text' },
+    mode: 'Blocks',
+    switchProgrammableComponent(dev) { textEditor.activeDevice = dev; calls.push(['select', dev.name()]); },
+    setMode(mode) { panel.mode = mode; calls.push(['mode', mode]); },
+  };
+  editor.codePanel = panel;
+
+  const program = 'void loop() { digitalWrite(13, HIGH); }';
+  const updated = send('update_component', { device: 'dev-1', code: program });
+  assert.equal(updated.ok, true, updated.error);
+  assert.equal(updated.result.code, program);
+  assert.deepEqual(calls, [['select', 'LED1'], ['setCode', program], ['mode', 'Text']]);
+
+  // A running simulation blocks code edits and leaves the program untouched.
+  editor.running = true;
+  const blocked = send('update_component', { device: 'dev-1', code: 'changed();' });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /Stop simulation before editing code/);
+  assert.equal(send('get_device', { device: 'dev-1' }).result.code, program);
+});
+
 function addMcu(env, extraTerms = []) {
   const terms = [
     env.makeTerminal('m-5v', '5V', '5v', '5v', 105, 20),
